@@ -4,15 +4,20 @@
  * Workflow:
  *   1. Paste AgencyBloc report into sheet "Raw" (headers in row 1).
  *   2. Menu: Label Tools > Build Labels.
- *   3. Output sheet "Labels" = 1 row per household, names combined.
- *      Output sheet "Review" = rows needing a human look.
+ *   3. "Labels" = 1 row per household, names combined. Flagged rows highlighted + Note.
+ *      "Review" = rows NOT labeled (missing address) or missing name.
+ *
+ * Columns are found by HEADER NAME (First Name, Middle Name, Last Name, Address,
+ * Address 2, Zip Code, City, State). Column letters in CONFIG.FALLBACK used only
+ * if a header isn't found.
+ *
+ * Names: same last name shortened → "David & Jane Ju"; different → "David Ju & Jane Kim".
  *
  * Matching rules (same household):
- *   - Address + Address 2 merged into one string, then normalized
- *     (case, punctuation, St/Street, Apt/Unit/#/Ste, N/North, PO Box, etc.)
+ *   - Address + Address 2 merged, normalized (case, punctuation, St/Street,
+ *     Apt/Unit/#/Ste, N/North, PO Box, etc.)
  *   - Key = ZIP5 + house # + street + unit.
- *   - Fuzzy: same ZIP5 + house # + unit AND street name ≤ 2 typos → merged,
- *     but flagged in "Review" for verification.
+ *   - Fuzzy: same ZIP5 + house # + unit AND street name ≤ 2 typos → merged + flagged.
  */
 
 // ===== CONFIG (edit if AgencyBloc layout changes) =====
@@ -21,10 +26,25 @@ const CONFIG = {
   OUTPUT_SHEET: 'Labels',
   REVIEW_SHEET: 'Review',
   HEADER_ROWS: 1,
-  COL: { NAME: 'B', ADDR1: 'O', ADDR2: 'P', ZIP: 'Q', CITY: 'R', STATE: 'S' },
-  NAME_JOIN: ' & ',        // "David Ju & Jane Kim"
-  FUZZY_MAX_EDITS: 2,      // street-name typo tolerance; 0 = disable fuzzy
-  FUZZY_MIN_LENGTH: 5,     // don't fuzzy-match short street names (e.g. "OAK" vs "ASH")
+  // Header aliases (matched case/space/punctuation-insensitive, first match wins).
+  HEADERS: {
+    FIRST:  ['First Name', 'First'],
+    MIDDLE: ['Middle Name', 'Middle', 'Middle Initial'],
+    LAST:   ['Last Name', 'Last'],
+    FULL:   ['Full Name', 'Name'],
+    ADDR1:  ['Address', 'Address 1', 'Address Line 1', 'Street Address'],
+    ADDR2:  ['Address 2', 'Address Line 2'],
+    ZIP:    ['Zip Code', 'Zip', 'Postal Code'],
+    CITY:   ['City'],
+    STATE:  ['State'],
+  },
+  FALLBACK: { FULL: 'B', ADDR1: 'O', ADDR2: 'P', ZIP: 'Q', CITY: 'R', STATE: 'S' },
+  INCLUDE_MIDDLE: true,     // "David M Ju" vs "David Ju"
+  MAX_PEOPLE: 5,            // more than this → highlight + note
+  HIGHLIGHT_MAX: '#ffd966', // yellow: > MAX_PEOPLE
+  HIGHLIGHT_OTHER: '#fce5cd', // light orange: fuzzy match / city mismatch
+  FUZZY_MAX_EDITS: 2,       // street-name typo tolerance; 0 = disable fuzzy
+  FUZZY_MIN_LENGTH: 5,      // don't fuzzy-match short street names (e.g. "OAK" vs "ASH")
 };
 
 // ===== MENU =====
@@ -42,39 +62,111 @@ function buildLabels() {
   if (!src) throw new Error('Sheet "' + CONFIG.SOURCE_SHEET + '" not found. Paste the report into a tab named "' + CONFIG.SOURCE_SHEET + '".');
 
   // Display values: keeps ZIP leading zeros/formatting as shown.
-  const data = src.getDataRange().getDisplayValues().slice(CONFIG.HEADER_ROWS);
-  const c = colIndexes_(CONFIG.COL);
+  const all = src.getDataRange().getDisplayValues();
+  const header = all[CONFIG.HEADER_ROWS - 1] || [];
+  const cols = resolveColumns(header, CONFIG);
+  const get = (r, k) => cols[k] == null ? '' : clean_(r[cols[k]]);
 
-  const records = data.map((r, i) => ({
+  const records = all.slice(CONFIG.HEADER_ROWS).map((r, i) => ({
     row: i + CONFIG.HEADER_ROWS + 1,
-    name: clean_(r[c.NAME]),
-    addr1: clean_(r[c.ADDR1]),
-    addr2: clean_(r[c.ADDR2]),
-    zip: clean_(r[c.ZIP]),
-    city: clean_(r[c.CITY]),
-    state: clean_(r[c.STATE]),
-  })).filter(r => r.name || r.addr1 || r.addr2);
+    first: get(r, 'FIRST'), middle: get(r, 'MIDDLE'), last: get(r, 'LAST'), full: get(r, 'FULL'),
+    addr1: get(r, 'ADDR1'), addr2: get(r, 'ADDR2'),
+    zip: get(r, 'ZIP'), city: get(r, 'CITY'), state: get(r, 'STATE'),
+  })).map(r => toPerson(r, CONFIG))
+    .filter(r => r.name || r.addr1 || r.addr2);
 
   const result = groupHouseholds(records, CONFIG);
 
-  writeSheet_(ss, CONFIG.OUTPUT_SHEET,
-    ['Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', '# People', 'Source Rows'],
-    result.labels.map(h => [h.names, h.addr1, h.addr2, h.city, h.state, h.zip, h.count, h.rows]));
+  const out = writeSheet_(ss, CONFIG.OUTPUT_SHEET,
+    ['Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Note'],
+    result.labels.map(h => [h.names, h.addr1, h.addr2, h.city, h.state, h.zip, h.note]));
+  result.labels.forEach((h, i) => {
+    if (h.color) out.getRange(i + 2, 1, 1, 7).setBackground(h.color);
+  });
 
   writeSheet_(ss, CONFIG.REVIEW_SHEET,
-    ['Issue', 'Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Source Rows'],
+    ['Issue', 'Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Raw Row'],
     result.review);
 
+  const colReport = Object.keys(cols).map(k => k + '=' + (cols[k] == null ? '—' : colLetter_(cols[k]))).join(', ');
   SpreadsheetApp.getUi().alert(
     'Done.\n\n' +
     'Input rows: ' + records.length + '\n' +
     'Labels: ' + result.labels.length + '\n' +
     'Rows merged away: ' + (records.length - result.labels.length - result.skipped) + '\n' +
     'Skipped (no address): ' + result.skipped + '\n' +
-    'Review items: ' + result.review.length);
+    'Labels flagged (see Note): ' + result.labels.filter(h => h.note).length + '\n' +
+    'Review items: ' + result.review.length + '\n\n' +
+    'Columns used: ' + colReport);
 }
 
 // ===== CORE (pure; no Sheets calls — testable) =====
+
+/** Header row → {FIRST: idx, ...}. Header match wins; else FALLBACK letter; else null. */
+function resolveColumns(header, cfg) {
+  const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const h = header.map(norm);
+  const out = {};
+  Object.keys(cfg.HEADERS).forEach(k => {
+    let idx = -1;
+    cfg.HEADERS[k].some(alias => (idx = h.indexOf(norm(alias))) >= 0);
+    if (idx < 0 && cfg.FALLBACK[k]) idx = letterToIndex_(cfg.FALLBACK[k]);
+    out[k] = idx >= 0 ? idx : null;
+  });
+  // Full Name not needed when First+Last exist.
+  if (out.FIRST != null && out.LAST != null) delete out.FULL;
+  return out;
+}
+
+/** Adds given / last / name. Uses First/Middle/Last if present, else splits Full Name (last word = last name). */
+function toPerson(r, cfg) {
+  let given, last;
+  if (r.first || r.last) {
+    given = [r.first, cfg.INCLUDE_MIDDLE ? r.middle : ''].filter(Boolean).join(' ');
+    last = r.last;
+  } else {
+    const parts = (r.full || '').split(' ').filter(Boolean);
+    last = parts.length > 1 ? parts.pop() : '';
+    given = parts.join(' ');
+  }
+  r.given = given;
+  r.last = last;
+  r.name = [given, last].filter(Boolean).join(' ');
+  return r;
+}
+
+/**
+ * People → label name.
+ *  same last:  "David & Jane Ju", "David, Jane & Min Ju"
+ *  different:  "David Ju & Jane Kim"
+ *  mixed:      "David & Min Ju & Jane Kim"
+ */
+function formatNames(people) {
+  const seen = {};
+  const byLast = [];
+  const idx = {};
+  people.forEach(p => {
+    if (!p.name) return;
+    const nk = p.name.toUpperCase();
+    if (seen[nk]) return;
+    seen[nk] = true;
+    const lk = p.last ? p.last.toUpperCase() : '\u0000' + nk; // no last name → own group
+    if (idx[lk] == null) { idx[lk] = byLast.length; byLast.push({ last: p.last, givens: [] }); }
+    byLast[idx[lk]].givens.push(p.given);
+  });
+  const groups = byLast.map(g => {
+    const givens = g.givens.filter(Boolean);
+    return [listJoin(givens), g.last].filter(Boolean).join(' ');
+  });
+  return { text: groups.length <= 2 ? groups.join(' & ') : groups.slice(0, -1).join(', ') + ' & ' + groups[groups.length - 1],
+           count: Object.keys(seen).length };
+}
+
+function listJoin(a) {
+  if (a.length <= 2) return a.join(' & ');
+  return a.slice(0, -1).join(', ') + ' & ' + a[a.length - 1];
+}
+
 function groupHouseholds(records, cfg) {
   const groups = [];          // {key, parts, recs[], fuzzy:boolean}
   const byKey = {};
@@ -115,25 +207,24 @@ function groupHouseholds(records, cfg) {
 
   const labels = groups.map(g => {
     const best = pickBestAddress_(g.recs);
-    const names = uniq_(g.recs.map(r => r.name).filter(Boolean));
-    const h = {
-      names: joinNames(names, cfg.NAME_JOIN),
+    const n = formatNames(g.recs);
+    const notes = [];
+    let color = '';
+    if (n.count > cfg.MAX_PEOPLE) {
+      notes.push(n.count + ' people at this address (>' + cfg.MAX_PEOPLE + ')');
+      color = cfg.HIGHLIGHT_MAX;
+    }
+    if (g.fuzzy) notes.push('Street spelling differs across rows — verify merge');
+    const cities = uniq_(g.recs.map(r => r.city.toUpperCase()).filter(Boolean));
+    if (cities.length > 1) notes.push('City differs: ' + cities.join(' / '));
+    if (notes.length && !color) color = cfg.HIGHLIGHT_OTHER;
+    return {
+      names: n.text, count: n.count,
       addr1: best.addr1, addr2: best.addr2,
       city: best.city, state: best.state, zip: formatZip(best.zip),
-      count: names.length,
+      note: notes.join('; '), color,
       rows: g.recs.map(r => r.row).join(', '),
     };
-    if (g.fuzzy) {
-      review.push(['Fuzzy match (street spelling differs) — verify merge', h.names, h.addr1, h.addr2, h.city, h.state, h.zip, h.rows]);
-    }
-    if (names.length >= 4) {
-      review.push(['4+ names on one label — check fit', h.names, h.addr1, h.addr2, h.city, h.state, h.zip, h.rows]);
-    }
-    const cities = uniq_(g.recs.map(r => r.city.toUpperCase()).filter(Boolean));
-    if (cities.length > 1) {
-      review.push(['City differs across merged rows: ' + cities.join(' / '), h.names, h.addr1, h.addr2, h.city, h.state, h.zip, h.rows]);
-    }
-    return h;
   });
 
   return { labels, review, skipped };
@@ -216,12 +307,6 @@ function formatZip(z) {
   return ('00000' + d).slice(-5);
 }
 
-/** ["A"] → "A"; ["A","B"] → "A & B"; ["A","B","C"] → "A, B & C" */
-function joinNames(names, sep) {
-  if (names.length <= 2) return names.join(sep);
-  return names.slice(0, -1).join(', ') + sep + names[names.length - 1];
-}
-
 function levenshtein(a, b) {
   if (a === b) return 0;
   const m = a.length, n = b.length;
@@ -257,12 +342,14 @@ function uniq_(arr) {
 
 function clean_(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); }
 
-function colIndexes_(map) {
-  const out = {};
-  Object.keys(map).forEach(k => {
-    out[k] = map[k].toUpperCase().split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
-  });
-  return out;
+function letterToIndex_(L) {
+  return L.toUpperCase().split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+}
+
+function colLetter_(i) {
+  let s = ''; i++;
+  while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); }
+  return s;
 }
 
 function writeSheet_(ss, name, header, rows) {
@@ -273,7 +360,8 @@ function writeSheet_(ss, name, header, rows) {
   sh.getRange(1, 1, 1, header.length).setFontWeight('bold');
   sh.setFrozenRows(1);
   sh.autoResizeColumns(1, header.length);
+  return sh;
 }
 
 // Node test hook (ignored by Apps Script)
-if (typeof module !== 'undefined') module.exports = { groupHouseholds, parseAddress, normalizeZip, formatZip, joinNames, levenshtein, CONFIG };
+if (typeof module !== 'undefined') module.exports = { groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
