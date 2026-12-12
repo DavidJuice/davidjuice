@@ -1,28 +1,31 @@
 # Address Labels (Google Apps Script)
 
-Dedup AgencyBloc client export → 1 label row per household, names combined ("David Ju & Jane Kim").
+AgencyBloc report → 1 label row per household, names combined, filtered by agent/coverage/status.
 
 ## Setup (once)
-1. Google Sheet → Extensions > Apps Script → paste `Code.gs` → Save.
-2. Reload sheet → menu **Label Tools** appears. Approve permissions on first run.
+1. Google Sheet → Extensions > Apps Script.
+2. `Code.gs`: replace contents with `Code.gs` from here.
+3. `+` (Add file) > HTML → name it **Dialog** (exactly) → paste `Dialog.html`.
+4. Save → reload sheet → menu **Label Tools**. Approve permissions on first run.
 
 ## Each run
-1. Paste AgencyBloc report into tab **Raw** (headers row 1).
-2. **Label Tools > Build Labels**.
-3. Use tab **Labels** for mail merge. Check tab **Review** first.
-
-## Input columns (found by header name)
-First Name · Middle Name · Last Name · Address · Address 2 · Zip Code · City · State.
-No Full Name formula needed. Missing header → falls back to letters in `CONFIG.FALLBACK` (B, O–S). Alert after each run lists columns used.
+1. **Label Tools > Build Labels**.
+2. Drag & drop report (.csv/.xlsx/.xls) or click to choose. Or "Use data already in Raw tab".
+3. Filters: Agent Name, Coverage Type, Policy Status, Type, Status (checkbox lists w/ counts; AND across filters, OR within). Live row count.
+4. **Build Labels** → Labels + Review tabs written.
 
 ## Output (Labels tab)
-Full Name · Address · Address 2 · City · State · Zip Code · Note
-- Names: same last → "David & Jane Ju"; different → "David Ju & Jane Kim"; mixed → "David & Minho Ju & Jane Kim".
+Full Name · Address · Address 2 · City · State · Zip Code · Note · Person 1..N
+- Person N = person's name, linked to `https://app.agencybloc.com/individuals/{Individual ID}/detail`. One column per person; # columns = largest household.
+- Names: same last → "David & Jane Ju"; different → "David Ju & Jane Kim".
 - >5 people → yellow + Note. Fuzzy street match / city mismatch → light orange + Note.
-- Review tab: rows with no address (not labeled) or no name, with Raw row #.
+- Review tab: rows w/ no address (not labeled) or no name, with Raw row #.
+
+## Columns (found by header name; header row auto-detected in top 15 rows)
+Individual ID · First/Middle/Last Name · Address · Address 2 · Zip Code · City · State · filter columns.
+Edit `CONFIG` at top of Code.gs if AgencyBloc header names differ.
 
 ## Matching
 - Address + Address 2 combined, normalized (St/Street, Apt/Unit/#/Ste, N/North, PO Box, punctuation, case).
-- Same household = ZIP5 + house # + street + unit.
-- Fuzzy: street ≤2 typos (same ZIP/house #/unit) → merged + flagged in Note.
-- Missing ZIP → uses City+State instead.
+- Same household = ZIP5 + house # + street + unit. Fuzzy street (≤2 typos) → merged + flagged.
+- Same person on multiple rows (multiple policies) → listed once (dedup by Individual ID).

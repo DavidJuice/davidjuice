@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: Arial, sans-serif; font-size: 13px; color: #202124; margin: 0; padding: 4px 8px; }
+  h3 { font-size: 14px; margin: 10px 0 6px; }
+  .step { display: none; }
+  .step.active { display: block; }
+  #drop { border: 2px dashed #9aa0a6; border-radius: 8px; padding: 36px 12px; text-align: center; cursor: pointer; background: #f8f9fa; }
+  #drop.over { border-color: #1a73e8; background: #e8f0fe; }
+  #drop b { color: #1a73e8; }
+  .muted { color: #5f6368; font-size: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+  button { font-size: 13px; padding: 7px 14px; border-radius: 4px; border: 1px solid #dadce0; background: #fff; cursor: pointer; }
+  button.primary { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+  button:disabled { opacity: .5; cursor: default; }
+  .filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; max-height: 410px; overflow: auto; }
+  .filter { border: 1px solid #dadce0; border-radius: 6px; padding: 6px 8px; }
+  .filter .head { display: flex; justify-content: space-between; font-weight: bold; margin-bottom: 4px; }
+  .filter .head a { font-weight: normal; font-size: 11px; color: #1a73e8; cursor: pointer; margin-left: 6px; }
+  .filter input[type=search] { width: 100%; padding: 3px 5px; margin-bottom: 4px; font-size: 12px; }
+  .opts { max-height: 150px; overflow: auto; }
+  .opts label { display: flex; gap: 5px; align-items: flex-start; padding: 1px 0; cursor: pointer; }
+  .opts .n { color: #5f6368; margin-left: auto; padding-left: 6px; }
+  #count { font-weight: bold; }
+  #msg { margin-top: 8px; white-space: pre-wrap; }
+  .err { color: #c5221f; }
+  .ok { color: #188038; }
+  .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid #dadce0; border-top-color: #1a73e8; border-radius: 50%; animation: s 1s linear infinite; vertical-align: middle; margin-right: 6px; }
+  @keyframes s { to { transform: rotate(360deg); } }
+  table.sum td { padding: 2px 10px 2px 0; }
+</style>
+</head>
+<body>
+
+<!-- STEP 1: upload -->
+<div id="step1" class="step active">
+  <h3>1. Upload AgencyBloc report</h3>
+  <div id="drop">
+    <div style="font-size:15px">Drag &amp; drop the report here</div>
+    <div class="muted" style="margin:6px 0">or <b>click to choose a file</b> (.csv, .xlsx, .xls)</div>
+    <input type="file" id="file" accept=".csv,.xlsx,.xls,.tsv,.txt" hidden>
+  </div>
+  <div class="row">
+    <button id="useRaw">Use data already in "Raw" tab</button>
+    <span class="muted">Uploading replaces the "Raw" tab.</span>
+  </div>
+</div>
+
+<!-- STEP 2: filters -->
+<div id="step2" class="step">
+  <h3>2. Filter (leave all checked = no filter)</h3>
+  <div id="missing" class="muted"></div>
+  <div id="filters" class="filters"></div>
+  <div class="row">
+    <button onclick="go(1)">← Back</button>
+    <span style="flex:1"></span>
+    <span><span id="count">0</span> of <span id="total">0</span> rows match</span>
+    <button id="build" class="primary">Build Labels</button>
+  </div>
+</div>
+
+<!-- STEP 3: result -->
+<div id="step3" class="step">
+  <h3>3. Done</h3>
+  <div id="summary"></div>
+  <div class="row">
+    <button onclick="go(2)">← Change filters</button>
+    <button class="primary" onclick="google.script.host.close()">Close</button>
+  </div>
+</div>
+
+<div id="msg"></div>
+
+<script>
+var DATA = null;      // {total, filters:[{label, values:[{v,n}]}], rowVals:[[...]], missing:[]}
+var SEL = [];         // per filter: Set of checked values
+
+function $(id) { return document.getElementById(id); }
+function go(n) { ['step1','step2','step3'].forEach(function (s, i) { $(s).classList.toggle('active', i + 1 === n); }); if (n !== 3) msg(''); }
+function msg(t, cls) { $('msg').className = cls || ''; $('msg').innerHTML = t; }
+function busy(t) { msg('<span class="spin"></span>' + t); }
+function fail(e) { msg('Error: ' + (e && e.message ? e.message : e), 'err'); }
+function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+// ---- Step 1: file in ----
+var drop = $('drop'), fileIn = $('file');
+drop.onclick = function () { fileIn.click(); };
+fileIn.onchange = function () { if (fileIn.files[0]) readFile(fileIn.files[0]); fileIn.value = ''; };
+['dragenter', 'dragover'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('over'); }); });
+['dragleave', 'drop'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove('over'); }); });
+drop.addEventListener('drop', function (e) { var f = e.dataTransfer.files[0]; if (f) readFile(f); });
+
+function readFile(f) {
+  if (typeof XLSX === 'undefined') return fail('File reader library did not load (check internet / firewall).');
+  busy('Reading ' + esc(f.name) + '…');
+  var fr = new FileReader();
+  fr.onload = function (e) {
+    try {
+      var wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array', raw: false, cellDates: false });
+      var ws = wb.Sheets[wb.SheetNames[0]];
+      // raw:false → text as displayed (keeps IDs/ZIPs as text)
+      var rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '', blankrows: false });
+      if (!rows.length) return fail('No rows found in file.');
+      busy('Uploading ' + rows.length + ' rows to the "Raw" tab…');
+      google.script.run.withSuccessHandler(showFilters).withFailureHandler(fail).loadReport(rows);
+    } catch (err) { fail(err); }
+  };
+  fr.onerror = function () { fail('Could not read file.'); };
+  fr.readAsArrayBuffer(f);
+}
+
+$('useRaw').onclick = function () {
+  busy('Reading "Raw" tab…');
+  google.script.run.withSuccessHandler(showFilters).withFailureHandler(fail).getFilterData();
+};
+
+// ---- Step 2: filters ----
+function showFilters(d) {
+  DATA = d;
+  SEL = d.filters.map(function (f) { return new Set(f.values.map(function (x) { return x.v; })); });
+  $('total').textContent = d.total;
+  $('missing').textContent = d.missing.length ? 'Not in this report (filter hidden): ' + d.missing.join(', ') : '';
+  $('filters').innerHTML = d.filters.map(function (f, fi) {
+    return '<div class="filter"><div class="head"><span>' + esc(f.label) + '</span><span>' +
+      '<a onclick="setAll(' + fi + ',true)">All</a><a onclick="setAll(' + fi + ',false)">None</a></span></div>' +
+      (f.values.length > 8 ? '<input type="search" placeholder="Search…" oninput="search(' + fi + ',this.value)">' : '') +
+      '<div class="opts" id="opts' + fi + '">' + f.values.map(function (x, vi) {
+        return '<label data-v="' + esc(x.v.toLowerCase()) + '"><input type="checkbox" checked onchange="toggle(' + fi + ',' + vi + ',this.checked)">' +
+          '<span>' + esc(x.v) + '</span><span class="n">' + x.n + '</span></label>';
+      }).join('') + '</div></div>';
+  }).join('');
+  recount();
+  go(2);
+}
+
+function toggle(fi, vi, on) { var v = DATA.filters[fi].values[vi].v; on ? SEL[fi].add(v) : SEL[fi].delete(v); recount(); }
+function setAll(fi, on) {
+  DATA.filters[fi].values.forEach(function (x) { on ? SEL[fi].add(x.v) : SEL[fi].delete(x.v); });
+  Array.prototype.forEach.call($('opts' + fi).querySelectorAll('input'), function (c) { c.checked = on; });
+  recount();
+}
+function search(fi, q) {
+  q = q.toLowerCase();
+  Array.prototype.forEach.call($('opts' + fi).querySelectorAll('label'), function (l) { l.style.display = l.getAttribute('data-v').indexOf(q) >= 0 ? '' : 'none'; });
+}
+function recount() {
+  var n = DATA.rowVals.filter(function (r) { return r.every(function (v, i) { return SEL[i].has(v); }); }).length;
+  $('count').textContent = n;
+  $('build').disabled = n === 0;
+}
+
+$('build').onclick = function () {
+  var sel = {};
+  DATA.filters.forEach(function (f, i) {
+    if (SEL[i].size < f.values.length) sel[f.label] = Array.from(SEL[i]);   // only send active filters
+  });
+  $('build').disabled = true;
+  busy('Building labels…');
+  google.script.run.withSuccessHandler(showResult).withFailureHandler(function (e) { $('build').disabled = false; fail(e); }).buildLabelsFiltered(sel);
+};
+
+// ---- Step 3: result ----
+function showResult(r) {
+  $('build').disabled = false;
+  $('summary').innerHTML = '<table class="sum">' +
+    '<tr><td>Rows after filter</td><td><b>' + r.inputRows + '</b></td></tr>' +
+    '<tr><td>Labels created</td><td><b>' + r.labels + '</b></td></tr>' +
+    '<tr><td>Rows merged into a household</td><td>' + r.merged + '</td></tr>' +
+    '<tr><td>Skipped (no address)</td><td>' + r.skipped + '</td></tr>' +
+    '<tr><td>Labels flagged (see Note column)</td><td>' + r.flagged + '</td></tr>' +
+    '<tr><td>Review tab items</td><td>' + r.review + '</td></tr></table>' +
+    (r.noIdColumn ? '<p class="err">No "Individual ID" column found — Person link columns were not added.</p>' : '') +
+    '<p class="muted">Columns used: ' + esc(r.columns) + '</p>';
+  msg('Labels written to the "Labels" tab.', 'ok');
+  go(3);
+}
+</script>
+</body>
+</html>

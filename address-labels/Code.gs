@@ -1,15 +1,17 @@
 /**
  * Address Label Builder — AgencyBloc export → deduped mailing labels.
  *
+ * Project files (Apps Script): Code.gs + Dialog.html
+ *
  * Workflow:
- *   1. Paste AgencyBloc report into sheet "Raw" (headers in row 1).
- *   2. Menu: Label Tools > Build Labels.
- *   3. "Labels" = 1 row per household, names combined. Flagged rows highlighted + Note.
+ *   1. Menu: Label Tools > Build Labels → dialog opens.
+ *   2. Drag & drop / choose the AgencyBloc report (.csv / .xlsx / .xls), or use the data already in "Raw".
+ *   3. Pick filters (Agent Name, Coverage Type, Policy Status, Type, Status) → Build Labels.
+ *   4. "Labels" = 1 row per household, names combined, flagged rows highlighted + Note,
+ *      Person 1..N columns = names linked to each person's AgencyBloc record.
  *      "Review" = rows NOT labeled (missing address) or missing name.
  *
- * Columns are found by HEADER NAME (First Name, Middle Name, Last Name, Address,
- * Address 2, Zip Code, City, State). Column letters in CONFIG.FALLBACK used only
- * if a header isn't found.
+ * Columns are found by HEADER NAME. Header row auto-detected in first 15 rows.
  *
  * Names: same last name shortened → "David & Jane Ju"; different → "David Ju & Jane Kim".
  *
@@ -25,9 +27,9 @@ const CONFIG = {
   SOURCE_SHEET: 'Raw',
   OUTPUT_SHEET: 'Labels',
   REVIEW_SHEET: 'Review',
-  HEADER_ROWS: 1,
   // Header aliases (matched case/space/punctuation-insensitive, first match wins).
   HEADERS: {
+    ID:     ['Individual ID', 'Individual Id', 'IndividualID'],
     FIRST:  ['First Name', 'First'],
     MIDDLE: ['Middle Name', 'Middle', 'Middle Initial'],
     LAST:   ['Last Name', 'Last'],
@@ -38,69 +40,177 @@ const CONFIG = {
     CITY:   ['City'],
     STATE:  ['State'],
   },
+  // Filters shown in the dialog (exact header names; missing ones are hidden).
+  FILTERS: ['Agent Name', 'Coverage Type', 'Policy Status', 'Type', 'Status'],
   FALLBACK: { FULL: 'B', ADDR1: 'O', ADDR2: 'P', ZIP: 'Q', CITY: 'R', STATE: 'S' },
-  INCLUDE_MIDDLE: true,     // "David M Ju" vs "David Ju"
-  MAX_PEOPLE: 5,            // more than this → highlight + note
-  HIGHLIGHT_MAX: '#ffd966', // yellow: > MAX_PEOPLE
+  LINK_TEMPLATE: 'https://app.agencybloc.com/individuals/{id}/detail',
+  INCLUDE_MIDDLE: true,       // "David M Ju" vs "David Ju"
+  MAX_PEOPLE: 5,              // more than this → highlight + note
+  HIGHLIGHT_MAX: '#ffd966',   // yellow: > MAX_PEOPLE
   HIGHLIGHT_OTHER: '#fce5cd', // light orange: fuzzy match / city mismatch
-  FUZZY_MAX_EDITS: 2,       // street-name typo tolerance; 0 = disable fuzzy
-  FUZZY_MIN_LENGTH: 5,      // don't fuzzy-match short street names (e.g. "OAK" vs "ASH")
+  FUZZY_MAX_EDITS: 2,         // street-name typo tolerance; 0 = disable fuzzy
+  FUZZY_MIN_LENGTH: 5,        // don't fuzzy-match short street names (e.g. "OAK" vs "ASH")
 };
+const BLANK = '(blank)';
 
 // ===== MENU =====
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Label Tools')
-    .addItem('Build Labels', 'buildLabels')
+    .addItem('Build Labels', 'showBuildDialog')
     .addToUi();
 }
 
-// ===== MAIN =====
-function buildLabels() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const src = ss.getSheetByName(CONFIG.SOURCE_SHEET);
-  if (!src) throw new Error('Sheet "' + CONFIG.SOURCE_SHEET + '" not found. Paste the report into a tab named "' + CONFIG.SOURCE_SHEET + '".');
+function showBuildDialog() {
+  const html = HtmlService.createHtmlOutputFromFile('Dialog').setWidth(760).setHeight(640);
+  SpreadsheetApp.getUi().showModalDialog(html, 'Build Address Labels');
+}
 
-  // Display values: keeps ZIP leading zeros/formatting as shown.
-  const all = src.getDataRange().getDisplayValues();
-  const header = all[CONFIG.HEADER_ROWS - 1] || [];
+// ===== DIALOG API (called from Dialog.html via google.script.run) =====
+
+/** Uploaded file rows → written to "Raw" → filter options. */
+function loadReport(rows) {
+  if (!rows || !rows.length) throw new Error('File is empty.');
+  const h = findHeaderRow(rows, CONFIG);
+  if (h < 0) throw new Error('Could not find the header row (need "Address" + "Last Name" or "Full Name" in the first 15 rows).');
+  const data = rows.slice(h);
+  const width = Math.max.apply(null, data.map(r => r.length));
+  const grid = data.map(r => { const o = r.map(v => v == null ? '' : String(v)); while (o.length < width) o.push(''); return o; });
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(CONFIG.SOURCE_SHEET) || ss.insertSheet(CONFIG.SOURCE_SHEET);
+  sh.clear();
+  sh.getRange(1, 1, grid.length, width).setNumberFormat('@').setValues(grid);
+  sh.setFrozenRows(1);
+  return getFilterData();
+}
+
+/** Filter options + per-row filter values (for live counts in the dialog). */
+function getFilterData() {
+  const all = readRaw_();
+  const header = all[0];
+  const fcols = filterColumns(header, CONFIG);
+  const body = all.slice(1).filter(r => r.some(v => String(v).trim()));
+  const filters = fcols.map(f => {
+    const counts = {};
+    body.forEach(r => { const v = clean_(r[f.idx]) || BLANK; counts[v] = (counts[v] || 0) + 1; });
+    return { label: f.label, values: Object.keys(counts).sort().map(v => ({ v, n: counts[v] })) };
+  });
+  return {
+    total: body.length,
+    filters,
+    missing: CONFIG.FILTERS.filter(l => !fcols.some(f => f.label === l)),
+    rowVals: body.map(r => fcols.map(f => clean_(r[f.idx]) || BLANK)),
+  };
+}
+
+/** sel = {"Agent Name": ["Jane Doe", ...], ...}; a filter left out = no filter. */
+function buildLabelsFiltered(sel) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const all = readRaw_();
+  const header = all[0];
   const cols = resolveColumns(header, CONFIG);
+  const kept = filterRows(all.slice(1), header, sel || {}, CONFIG);
   const get = (r, k) => cols[k] == null ? '' : clean_(r[cols[k]]);
 
-  const records = all.slice(CONFIG.HEADER_ROWS).map((r, i) => ({
-    row: i + CONFIG.HEADER_ROWS + 1,
-    first: get(r, 'FIRST'), middle: get(r, 'MIDDLE'), last: get(r, 'LAST'), full: get(r, 'FULL'),
-    addr1: get(r, 'ADDR1'), addr2: get(r, 'ADDR2'),
-    zip: get(r, 'ZIP'), city: get(r, 'CITY'), state: get(r, 'STATE'),
+  const records = kept.map(x => ({
+    row: x.i + 2, id: get(x.r, 'ID'),
+    first: get(x.r, 'FIRST'), middle: get(x.r, 'MIDDLE'), last: get(x.r, 'LAST'), full: get(x.r, 'FULL'),
+    addr1: get(x.r, 'ADDR1'), addr2: get(x.r, 'ADDR2'),
+    zip: get(x.r, 'ZIP'), city: get(x.r, 'CITY'), state: get(x.r, 'STATE'),
   })).map(r => toPerson(r, CONFIG))
     .filter(r => r.name || r.addr1 || r.addr2);
 
   const result = groupHouseholds(records, CONFIG);
-
-  const out = writeSheet_(ss, CONFIG.OUTPUT_SHEET,
-    ['Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Note'],
-    result.labels.map(h => [h.names, h.addr1, h.addr2, h.city, h.state, h.zip, h.note]));
-  result.labels.forEach((h, i) => {
-    if (h.color) out.getRange(i + 2, 1, 1, 7).setBackground(h.color);
-  });
-
+  writeLabels_(ss, result.labels, cols.ID != null);
   writeSheet_(ss, CONFIG.REVIEW_SHEET,
     ['Issue', 'Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Raw Row'],
     result.review);
+  ss.getSheetByName(CONFIG.OUTPUT_SHEET).activate();
 
-  const colReport = Object.keys(cols).map(k => k + '=' + (cols[k] == null ? '—' : colLetter_(cols[k]))).join(', ');
-  SpreadsheetApp.getUi().alert(
-    'Done.\n\n' +
-    'Input rows: ' + records.length + '\n' +
-    'Labels: ' + result.labels.length + '\n' +
-    'Rows merged away: ' + (records.length - result.labels.length - result.skipped) + '\n' +
-    'Skipped (no address): ' + result.skipped + '\n' +
-    'Labels flagged (see Note): ' + result.labels.filter(h => h.note).length + '\n' +
-    'Review items: ' + result.review.length + '\n\n' +
-    'Columns used: ' + colReport);
+  return {
+    inputRows: records.length,
+    labels: result.labels.length,
+    merged: records.length - result.labels.length - result.skipped,
+    skipped: result.skipped,
+    flagged: result.labels.filter(h => h.note).length,
+    review: result.review.length,
+    noIdColumn: cols.ID == null,
+    columns: Object.keys(cols).map(k => k + '=' + (cols[k] == null ? '—' : colLetter_(cols[k]))).join(', '),
+  };
+}
+
+function readRaw_() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.SOURCE_SHEET);
+  if (!sh || sh.getLastRow() < 2) throw new Error('No data in "' + CONFIG.SOURCE_SHEET + '" tab. Upload a report first.');
+  const all = sh.getDataRange().getDisplayValues();
+  const h = findHeaderRow(all, CONFIG);
+  if (h < 0) throw new Error('Header row not found in "' + CONFIG.SOURCE_SHEET + '".');
+  return all.slice(h);
+}
+
+function writeLabels_(ss, labels, withLinks) {
+  const base = ['Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Note'];
+  const nLinks = withLinks ? Math.max(0, ...labels.map(h => h.people.length)) : 0;
+  const header = base.concat(Array.from({ length: nLinks }, (_, i) => 'Person ' + (i + 1)));
+  const rows = labels.map(h => {
+    const r = [h.names, h.addr1, h.addr2, h.city, h.state, h.zip, h.note];
+    for (let i = 0; i < nLinks; i++) r.push(h.people[i] ? h.people[i].name : '');
+    return r;
+  });
+  const sh = writeSheet_(ss, CONFIG.OUTPUT_SHEET, header, rows);
+  if (!labels.length) return;
+
+  if (nLinks) {
+    const rich = labels.map(h => {
+      const out = [];
+      for (let i = 0; i < nLinks; i++) {
+        const p = h.people[i];
+        const b = SpreadsheetApp.newRichTextValue().setText(p ? p.name : '');
+        if (p && p.url) b.setLinkUrl(p.url);
+        out.push(b.build());
+      }
+      return out;
+    });
+    sh.getRange(2, base.length + 1, labels.length, nLinks).setRichTextValues(rich);
+  }
+  labels.forEach((h, i) => {
+    if (h.color) sh.getRange(i + 2, 1, 1, header.length).setBackground(h.color);
+  });
+  sh.autoResizeColumns(1, header.length);
 }
 
 // ===== CORE (pure; no Sheets calls — testable) =====
+
+/** Index of header row: first of top 15 rows with an Address header + a name header. */
+function findHeaderRow(rows, cfg) {
+  const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const has = (h, k) => cfg.HEADERS[k].some(a => h.indexOf(norm(a)) >= 0);
+  for (let i = 0; i < Math.min(15, rows.length); i++) {
+    const h = (rows[i] || []).map(norm);
+    if (has(h, 'ADDR1') && (has(h, 'LAST') || has(h, 'FULL'))) return i;
+  }
+  return -1;
+}
+
+/** [{label, idx}] for configured filters present in header. */
+function filterColumns(header, cfg) {
+  const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const h = header.map(norm);
+  return cfg.FILTERS.map(l => ({ label: l, idx: h.indexOf(norm(l)) })).filter(f => f.idx >= 0);
+}
+
+/** Keep rows matching ALL filters (OR within a filter). Returns [{r, i}] (i = index in body). */
+function filterRows(body, header, sel, cfg) {
+  const active = filterColumns(header, cfg)
+    .filter(f => Array.isArray(sel[f.label]))
+    .map(f => ({ idx: f.idx, set: new Set(sel[f.label]) }));
+  const out = [];
+  body.forEach((r, i) => {
+    if (!r.some(v => String(v).trim())) return;
+    if (active.every(f => f.set.has(clean_(r[f.idx]) || BLANK))) out.push({ r, i });
+  });
+  return out;
+}
 
 /** Header row → {FIRST: idx, ...}. Header match wins; else FALLBACK letter; else null. */
 function resolveColumns(header, cfg) {
@@ -160,6 +270,20 @@ function formatNames(people) {
   });
   return { text: groups.length <= 2 ? groups.join(' & ') : groups.slice(0, -1).join(', ') + ' & ' + groups[groups.length - 1],
            count: Object.keys(seen).length };
+}
+
+/** Unique people (by Individual ID, else name) → [{name, url}] for link columns. */
+function peopleLinks(recs, cfg) {
+  const seen = {};
+  const out = [];
+  recs.forEach(r => {
+    if (!r.name && !r.id) return;
+    const k = r.id ? 'ID:' + r.id : 'N:' + r.name.toUpperCase();
+    if (seen[k]) return;
+    seen[k] = true;
+    out.push({ name: r.name || ('ID ' + r.id), url: r.id ? cfg.LINK_TEMPLATE.replace('{id}', encodeURIComponent(r.id)) : '' });
+  });
+  return out;
 }
 
 function listJoin(a) {
@@ -224,6 +348,7 @@ function groupHouseholds(records, cfg) {
       city: best.city, state: best.state, zip: formatZip(best.zip),
       note: notes.join('; '), color,
       rows: g.recs.map(r => r.row).join(', '),
+      people: peopleLinks(g.recs, cfg),
     };
   });
 
@@ -364,4 +489,4 @@ function writeSheet_(ss, name, header, rows) {
 }
 
 // Node test hook (ignored by Apps Script)
-if (typeof module !== 'undefined') module.exports = { groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
+if (typeof module !== 'undefined') module.exports = { findHeaderRow, filterColumns, filterRows, peopleLinks, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
