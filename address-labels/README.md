@@ -25,6 +25,7 @@ Full Name · Address · Address 2 · City · State · Zip Code · Note (no Agenc
 
 ## Columns (found by header name; header row auto-detected in top 15 rows)
 Individual ID · First/Middle/Last Name · Address · Address 2 · Zip Code · City · State · filter columns.
+On upload (or "Use data already in Raw tab"), script adds **Full Name** = TRIM(First Middle Last) as column B of Raw (existing Full Name column → refilled). No formula needed. Missing header → shown as "—" in build summary.
 Edit `CONFIG` at top of Code.gs if AgencyBloc header names differ.
 
 ## Matching
