@@ -18,8 +18,8 @@
  * Matching rules (same household):
  *   - Address + Address 2 merged, normalized (case, punctuation, St/Street,
  *     Apt/Unit/#/Ste, N/North, PO Box, etc.)
- *   - Key = ZIP5 + house # + street + unit.
- *   - Fuzzy: same ZIP5 + house # + unit AND street name ≤ 2 typos → merged + flagged.
+ *   - Key = ZIP5 + house # + street + unit + city (must all match to combine).
+ *   - Near-match (street typo ≤ 2 letters, or city differs) → NOT combined; flagged + Address Fixes.
  */
 
 // ===== CONFIG (edit if AgencyBloc layout changes) =====
@@ -54,7 +54,7 @@ const CONFIG = {
   HIGHLIGHT_OTHER: '#fce5cd', // light orange: fuzzy match / city mismatch
   FIX_FONT: '#c5221f',
   FIX_FILL: '#f4cccc',        // light red fill: Address Fixes cells that differ from label        // red text: Person cells whose AgencyBloc address needs fixing
-  FUZZY_MAX_EDITS: 2,         // street-name typo tolerance; 0 = disable fuzzy
+  FUZZY_MAX_EDITS: 2,         // near-match FLAG tolerance (never merges); 0 = no typo flags
   FUZZY_MIN_LENGTH: 5,        // don't fuzzy-match short street names (e.g. "OAK" vs "ASH")
 };
 const BLANK = '(blank)';
@@ -220,12 +220,12 @@ function noteText_(h, fx, labelIdx) {
  */
 function writeFixes_(ss, labels, labelsGid) {
   const header = ['Person (click → AgencyBloc policy)', 'Policy ID', 'Issue', 'Their Address', 'Their Address 2', 'Their City',
-                  'State', 'Zip', 'Label Uses', 'Labels Row'];
+                  'State', 'Zip', 'Likely Correct (most common)', 'Their Labels Row'];
   const rows = [], meta = [], rowOf = {};
   labels.forEach((h, i) => h.fixes.forEach((f, k) => f.policies.forEach(pol => {
     if (rowOf[i + ':' + k] == null) rowOf[i + ':' + k] = rows.length + 2;
     rows.push([f.name, pol.policyId, f.issue, pol.addr1, pol.addr2, pol.city, pol.state, pol.zip,
-               [h.addr1, h.addr2].filter(Boolean).join(' ') + ', ' + h.city + ' ' + h.state + ' ' + h.zip, String(i + 2)]);
+               f.compareTo, String(i + 2)]);
     meta.push(pol);
   })));
   const sh = writeSheet_(ss, CONFIG.FIXES_SHEET, header, rows);
@@ -485,10 +485,17 @@ function listJoin(a) {
   return a.slice(0, -1).join(', ') + ' & ' + a[a.length - 1];
 }
 
+/**
+ * Same label ONLY when the normalized address is identical (ZIP5 + house # + street + unit + city).
+ * Near-matches (street typo ≤ FUZZY_MAX_EDITS letters, or same street but different city) are NOT
+ * combined: they stay separate labels, get flagged, and their people go to the Address Fixes tab.
+ */
 function groupHouseholds(records, cfg) {
-  const groups = [];          // {key, parts, recs[], fuzzy:boolean}
+  const groups = [];          // {key, parts, recs[]}
   const byKey = {};
   const byLoose = {};         // zip|house|unit → [group]
+  const parent = [];          // union-find over group index: near-match clusters
+  const find = i => parent[i] === i ? i : (parent[i] = find(parent[i]));
   const review = [];
   let skipped = 0;
 
@@ -500,30 +507,60 @@ function groupHouseholds(records, cfg) {
     }
     const p = parseAddress(rec);
     let g = byKey[p.key];
-
-    if (!g && cfg.FUZZY_MAX_EDITS > 0 && p.house && p.street.length >= cfg.FUZZY_MIN_LENGTH) {
-      (byLoose[p.loose] || []).some(cand => {
-        if (cand.parts.street.length >= cfg.FUZZY_MIN_LENGTH &&
-            sameNumbers_(cand.parts.street, p.street) &&        // never merge "...308" with "...315"
-            levenshtein(cand.parts.street, p.street) <= cfg.FUZZY_MAX_EDITS) {
-          g = cand; g.fuzzy = true; return true;
-        }
-        return false;
-      });
-    }
-
     if (!g) {
-      g = { key: p.key, parts: p, recs: [], fuzzy: false };
+      g = { idx: groups.length, key: p.key, parts: p, recs: [] };
       groups.push(g);
+      parent.push(g.idx);
       byKey[p.key] = g;
+      // Near-match detection (flag only, never merge)
+      (byLoose[p.loose] || []).forEach(cand => {
+        const sameStreet = cand.parts.street === p.street;   // → city differs
+        const typo = cfg.FUZZY_MAX_EDITS > 0 && p.house &&
+          p.street.length >= cfg.FUZZY_MIN_LENGTH && cand.parts.street.length >= cfg.FUZZY_MIN_LENGTH &&
+          sameNumbers_(cand.parts.street, p.street) &&
+          levenshtein(cand.parts.street, p.street) <= cfg.FUZZY_MAX_EDITS;
+        if (sameStreet || typo) parent[find(g.idx)] = find(cand.idx);
+      });
       (byLoose[p.loose] = byLoose[p.loose] || []).push(g);
-    } else {
-      byKey[p.key] = g;
     }
     rec._street = p.street;
-    rec._city = rec.city.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    rec._city = normCity(rec.city);
+    rec._group = g.idx;
     g.recs.push(rec);
     if (!rec.name) review.push(['Missing name', '', rec.addr1, rec.addr2, rec.city, rec.state, rec.zip, String(rec.row)]);
+  });
+
+  // Clusters of near-matching labels → majority address = likely correct; others → Address Fixes.
+  const clusters = {};
+  groups.forEach(g => { const c = find(g.idx); (clusters[c] = clusters[c] || []).push(g); });
+  const fixesByGroup = {}, nearNote = {};
+  Object.keys(clusters).forEach(c => {
+    const gs = clusters[c];
+    if (gs.length < 2) return;
+    const recs = [].concat.apply([], gs.map(g => g.recs));
+    const v = addressVariants(recs);
+    const best = pickBestAddress_(v.majority.recs);
+    const correct = [best.addr1, best.addr2].filter(Boolean).join(' ') + ', ' + best.city + ' ' + best.state + ' ' + formatZip(best.zip);
+    v.minority.forEach(x => {
+      const pols = fixPolicies(recs, x.pk, v, cfg);
+      if (!pols.length) return;
+      const gi = x.rec._group;
+      (fixesByGroup[gi] = fixesByGroup[gi] || []).push({
+        name: x.rec.name || ('ID ' + x.rec.id),
+        id: x.rec.id,
+        policies: pols,
+        compareTo: correct,
+        issue: v.tie ? 'Addresses disagree (tie) — confirm which is correct'
+          : [x.rec._street !== v.majority.street ? 'Street spelling' : '', x.rec._city !== v.majority.city ? 'City' : '']
+              .filter(Boolean).join(' + ') + ' differs',
+      });
+    });
+    gs.forEach(g => {
+      const others = gs.filter(o => o !== g);
+      const why = uniq_(others.map(o => o.parts.street !== g.parts.street ? 'street spelling differs' : 'city differs'));
+      nearNote[g.idx] = 'NOT combined — possibly same address as Labels row ' + others.map(o => o.idx + 2).join(', ') +
+        ' (' + why.join(', ') + ')' + (v.tie ? '; tie' : '');
+    });
   });
 
   const labels = groups.map(g => {
@@ -534,32 +571,14 @@ function groupHouseholds(records, cfg) {
       notes.push(n.count + ' people at this address (>' + cfg.MAX_PEOPLE + ')');
       color = cfg.HIGHLIGHT_MAX;
     }
-    const cities = uniq_(g.recs.map(r => r._city).filter(Boolean));
-    const mismatch = g.fuzzy || cities.length > 1;
-    let best, fixes = [];
-    if (mismatch) {
-      const v = addressVariants(g.recs);
-      best = pickBestAddress_(v.majority.recs);
-      fixes = v.minority.map(x => ({
-        name: x.rec.name || ('ID ' + x.rec.id),
-        id: x.rec.id,
-        policies: fixPolicies(g.recs, x.pk, v, cfg),
-        issue: v.tie ? 'Household addresses disagree (tie) — confirm which is correct'
-          : [x.rec._street !== v.majority.street ? 'Street spelling' : '', x.rec._city !== v.majority.city ? 'City' : '']
-              .filter(Boolean).join(' + ') + ' differs',
-      }));
-      if (g.fuzzy) notes.push('Street spelling differs');
-      if (cities.length > 1) notes.push('City differs');
-      if (v.tie) notes.push('tie — check all linked people');
-    } else {
-      best = pickBestAddress_(g.recs);
-    }
+    if (nearNote[g.idx]) notes.push(nearNote[g.idx]);
     if (notes.length && !color) color = cfg.HIGHLIGHT_OTHER;
+    const best = pickBestAddress_(g.recs);
     return {
       names: n.text, count: n.count,
       addr1: best.addr1, addr2: best.addr2,
       city: best.city, state: best.state, zip: formatZip(best.zip),
-      note: notes.join('; '), color, fixes,
+      note: notes.join('; '), color, fixes: fixesByGroup[g.idx] || [],
       rows: g.recs.map(r => r.row).join(', '),
     };
   });
@@ -583,6 +602,12 @@ const SUFFIX = {
 const UNIT_WORDS = ['APARTMENT', 'APT', 'UNIT', 'SUITE', 'STE', 'NO', 'NUM', 'NUMBER', 'RM', 'ROOM', '#'];
 const UNIT_RE = /^(APARTMENT|APT|UNIT|SUITE|STE|RM|ROOM)([0-9][0-9A-Z]*)$/;
 const FLOOR_BLDG = { FLOOR: 'FL', FL: 'FL', FLR: 'FL', BUILDING: 'BLDG', BLDG: 'BLDG' };
+
+/** "Ft. Lee" / "Fort Lee" → "FTLEE" (same abbreviations as streets). */
+function normCity(c) {
+  return String(c || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).filter(Boolean)
+    .map(t => SUFFIX[t] || t).join('');
+}
 
 /** Returns {key, loose, house, street, unit, zip5}. */
 function parseAddress(rec) {
@@ -626,7 +651,7 @@ function parseAddress(rec) {
   const streetStr = street.join(' ');
   const unitStr = unit.sort().join('/');
   return {
-    key: [area, house, streetStr, unitStr].join('|'),
+    key: [area, house, streetStr, unitStr, normCity(rec.city)].join('|'),   // city must match too
     loose: [area, house, unitStr].join('|'),
     house, street: streetStr, unit: unitStr, zip5,
   };

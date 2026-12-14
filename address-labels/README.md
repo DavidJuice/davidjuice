@@ -18,9 +18,9 @@ AgencyBloc report → 1 label row per household, names combined, filtered by age
 ## Output (Labels tab)
 Full Name · Address · Address 2 · City · State · Zip Code · Note (no AgencyBloc links on this tab)
 - Names: same last → "David & Jane Ju"; different → "David Ju & Jane Kim".
-- >5 people → yellow + Note. Fuzzy street match / city mismatch → light orange + Note.
-- Different address in same household (street typo / city): majority address used on label. Note lists people to fix ("See Address Fixes: Jane Kim"), each name jumps to their Address Fixes row.
-- **Address Fixes** tab: 1 row per POLICY whose address differs (person w/ 1 correct + 2 wrong policies → 2 rows). Name → `https://app.agencybloc.com/policies/{Policy ID}/detail` (no Policy ID → Individual page). Differing cells (Address / City) red. Labels Row jumps back. Tie → all policies of everyone involved.
+- >5 people → yellow + Note. Near-match (not combined) → light orange + Note.
+- Only IDENTICAL addresses combined (after formatting: St/Street, Apt/#, case, ZIP+4, Ft/Fort). Near-matches (street typo ≤2 letters, or same street + different city) → NOT combined; separate labels, light orange, Note "NOT combined — possibly same address as Labels row N". People on the less common spelling → Address Fixes.
+- **Address Fixes** tab: 1 row per POLICY whose address differs (person w/ 1 correct + 2 wrong policies → 2 rows). Name → `https://app.agencybloc.com/policies/{Policy ID}/detail` (no Policy ID → Individual page). Differing cells (Address / City) red. Labels Row jumps back. Likely Correct = most common spelling. Tie → all policies of everyone involved.
 - Review tab: rows w/ no address (not labeled) or no name, with Raw row #.
 
 ## Columns (found by header name; header row auto-detected in top 15 rows)
@@ -30,5 +30,5 @@ Edit `CONFIG` at top of Code.gs if AgencyBloc header names differ.
 
 ## Matching
 - Address + Address 2 combined, normalized (St/Street, Apt/Unit/#/Ste, N/North, PO Box, punctuation, case).
-- Same household = ZIP5 + house # + street + unit (unit = everything after Unit/Apt/#/Ste, e.g. "Unit R 315" → R315). Fuzzy street (≤2 letter typos, numbers must match exactly) → merged + flagged.
+- Same label = ZIP5 + house # + street + unit + city all match (unit = everything after Unit/Apt/#/Ste, e.g. "Unit R 315" → R315). Numbers must match exactly.
 - Same person on multiple rows (multiple policies) → listed once (dedup by Individual ID).
