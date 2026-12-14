@@ -31,6 +31,7 @@ const CONFIG = {
   // Header aliases (matched case/space/punctuation-insensitive, first match wins).
   HEADERS: {
     ID:     ['Individual ID', 'Individual Id', 'IndividualID'],
+    POLICY: ['Policy ID', 'Policy Id', 'PolicyID'],
     FIRST:  ['First Name', 'First'],
     MIDDLE: ['Middle Name', 'Middle', 'Middle Initial'],
     LAST:   ['Last Name', 'Last'],
@@ -45,7 +46,8 @@ const CONFIG = {
   // Filters shown in the dialog (exact header names; missing ones are hidden).
   FILTERS: ['Agent Name', 'Coverage Type', 'Policy Status', 'Type', 'Status'],
   FALLBACK: { FULL: 'B', ADDR1: 'O', ADDR2: 'P', ZIP: 'Q', CITY: 'R', STATE: 'S' },
-  LINK_TEMPLATE: 'https://app.agencybloc.com/individuals/{id}/detail',
+  POLICY_LINK_TEMPLATE: 'https://app.agencybloc.com/policies/{id}/detail',     // used when Policy ID exists
+  LINK_TEMPLATE: 'https://app.agencybloc.com/individuals/{id}/detail',         // fallback: no Policy ID
   INCLUDE_MIDDLE: true,       // "David M Ju" vs "David Ju"
   MAX_PEOPLE: 5,              // more than this → highlight + note
   HIGHLIGHT_MAX: '#ffd966',   // yellow: > MAX_PEOPLE
@@ -121,7 +123,7 @@ function buildLabelsFiltered(sel, age) {
   const get = (r, k) => cols[k] == null ? '' : clean_(r[cols[k]]);
 
   const records = kept.map(x => ({
-    row: x.i + 2, id: get(x.r, 'ID'),
+    row: x.i + 2, id: get(x.r, 'ID'), policyId: get(x.r, 'POLICY'),
     first: get(x.r, 'FIRST'), middle: get(x.r, 'MIDDLE'), last: get(x.r, 'LAST'), full: get(x.r, 'FULL'),
     addr1: get(x.r, 'ADDR1'), addr2: get(x.r, 'ADDR2'),
     zip: get(x.r, 'ZIP'), city: get(x.r, 'CITY'), state: get(x.r, 'STATE'),
@@ -129,7 +131,7 @@ function buildLabelsFiltered(sel, age) {
     .filter(r => r.name || r.addr1 || r.addr2);
 
   const result = groupHouseholds(records, CONFIG);
-  writeLabels_(ss, result.labels, cols.ID != null);
+  writeLabels_(ss, result.labels, cols.POLICY != null || cols.ID != null);
   const fixRows = writeFixes_(ss, result.labels);
   writeSheet_(ss, CONFIG.REVIEW_SHEET,
     ['Issue', 'Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Raw Row'],
@@ -144,7 +146,8 @@ function buildLabelsFiltered(sel, age) {
     flagged: result.labels.filter(h => h.note).length,
     review: result.review.length,
     fixes: fixRows,
-    noIdColumn: cols.ID == null,
+    noIdColumn: cols.POLICY == null && cols.ID == null,
+    noPolicyColumn: cols.POLICY == null,
     columns: Object.keys(cols).map(k => k + '=' + (cols[k] == null ? '—' : colLetter_(cols[k]))).join(', '),
   };
 }
@@ -395,6 +398,13 @@ function formatNames(people) {
            count: Object.keys(seen).length };
 }
 
+/** AgencyBloc link for a row: its Policy ID page, else Individual page, else ''. */
+function linkFor(r, cfg) {
+  if (r.policyId) return cfg.POLICY_LINK_TEMPLATE.replace('{id}', encodeURIComponent(r.policyId));
+  if (r.id) return cfg.LINK_TEMPLATE.replace('{id}', encodeURIComponent(r.id));
+  return '';
+}
+
 /** Unique people (by Individual ID, else name) → [{name, url}] for link columns. */
 function peopleLinks(recs, cfg) {
   const seen = {};
@@ -404,7 +414,7 @@ function peopleLinks(recs, cfg) {
     const k = r.id ? 'ID:' + r.id : 'N:' + r.name.toUpperCase();
     if (seen[k]) return;
     seen[k] = true;
-    out.push({ id: r.id, name: r.name || ('ID ' + r.id), url: r.id ? cfg.LINK_TEMPLATE.replace('{id}', encodeURIComponent(r.id)) : '' });
+    out.push({ id: r.id, name: r.name || ('ID ' + r.id), url: linkFor(r, cfg) });
   });
   return out;
 }
@@ -499,7 +509,7 @@ function groupHouseholds(records, cfg) {
       best = pickBestAddress_(v.majority.recs);
       fixes = v.minority.map(x => ({
         name: x.rec.name || ('ID ' + x.rec.id),
-        url: x.rec.id ? cfg.LINK_TEMPLATE.replace('{id}', encodeURIComponent(x.rec.id)) : '',
+        url: linkFor(x.rec, cfg),
         id: x.rec.id,
         diffStreet: x.rec._street !== v.majority.street,
         diffCity: x.rec._city !== v.majority.city,

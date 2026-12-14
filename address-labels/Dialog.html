@@ -266,7 +266,8 @@ function showResult(r) {
     '<tr><td>Labels flagged (see Note column)</td><td>' + r.flagged + '</td></tr>' +
     '<tr><td>Review tab items</td><td>' + r.review + '</td></tr>' +
     '<tr><td>People with an address to fix (Address Fixes tab)</td><td><b>' + r.fixes + '</b></td></tr></table>' +
-    (r.noIdColumn ? '<p class="err">No "Individual ID" column found — Person link columns were not added.</p>' : '') +
+    (r.noIdColumn ? '<p class="err">No "Policy ID" or "Individual ID" column found — no AgencyBloc links added.</p>'
+      : r.noPolicyColumn ? '<p class="err">No "Policy ID" column found — links go to the Individual page instead.</p>' : '') +
     '<p class="muted">Columns used: ' + esc(r.columns) + '</p>';
   msg('Labels written to the "Labels" tab.', 'ok');
   go(3);
