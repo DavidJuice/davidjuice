@@ -43,18 +43,22 @@ const CONFIG = {
     CITY:   ['City'],
     STATE:  ['State'],
     DOB:    ['Date of Birth', 'DOB', 'Birth Date', 'Birthdate'],
-    PHONE:  ['Phone', 'Phone Number', 'Cellular Phone Number', 'Cell Phone', 'Mobile Phone', 'Home Phone Number', 'Home Phone'],
   },
+  // Policy-report phone columns (ALL found ones are used for matching to the Relationship report).
+  PHONES: ['Cell Phone', 'Home Phone', 'Business Phone', 'Phone', 'Phone Number', 'Mobile Phone',
+           'Cellular Phone Number', 'Home Phone Number', 'Business Phone Number'],
   // Relationship report (AgencyBloc) headers.
   REL_HEADERS: {
     ID:       ['Individual - ID'],
     FIRST:    ['Individual - First Name'],
+    MIDDLE:   ['Individual - Middle Name'],
     LAST:     ['Individual - Last Name'],
     DOB:      ['Individual - DOB'],
     DECEASED: ['Deceased Date'],
     PHONES:   ['Cellular Phone Number', 'Home Phone Number', 'Business Phone Number'],   // all used
     R_ID:     ['Relationship - Individual ID'],
     R_FIRST:  ['Relationship - First Name'],
+    R_MIDDLE: ['Relationship - Middle Name'],
     R_LAST:   ['Relationship - Last Name'],
     R_DOB:    ['Relationship - DOB'],
   },
@@ -188,13 +192,15 @@ function buildLabelsFiltered(sel, age, opts) {
   if (age && age.mode && cols.DOB == null) throw new Error('Age filter needs a "Date of Birth" / "DOB" column.');
   const kept = filterRows(all.slice(1), header, sel || {}, CONFIG, age, new Date());
   const get = (r, k) => cols[k] == null ? '' : clean_(r[cols[k]]);
+  const normH = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const phoneCols = uniq_(CONFIG.PHONES.map(a => String(header.map(normH).indexOf(normH(a))))).map(Number).filter(i => i >= 0);
 
   const records = kept.map(x => ({
     row: x.i + 2, id: get(x.r, 'ID'), policyId: get(x.r, 'POLICY'),
     first: get(x.r, 'FIRST'), middle: get(x.r, 'MIDDLE'), last: get(x.r, 'LAST'), full: get(x.r, 'FULL'),
     addr1: get(x.r, 'ADDR1'), addr2: get(x.r, 'ADDR2'),
     zip: get(x.r, 'ZIP'), city: get(x.r, 'CITY'), state: get(x.r, 'STATE'),
-    dob: get(x.r, 'DOB'), phone: get(x.r, 'PHONE'),
+    dob: get(x.r, 'DOB'), phones: phoneCols.map(i => clean_(x.r[i])),
   })).map(r => toPerson(r, CONFIG))
     .filter(r => r.name || r.addr1 || r.addr2);
 
@@ -393,66 +399,79 @@ function findRelHeaderRow(rows, cfg) {
 }
 
 /** Identity keys for one person: ID, name+DOB, name+phone (10 digits). Same person if any key matches. */
-function identityKeys(id, first, last, dob, phones) {
+/**
+ * Identity keys for one person: ID, First+Last+DOB, First+Last+phone (10 digits). Same person if any key matches.
+ * Middle name: returned as .mi (initial); matching requires middle initials to agree when BOTH sides have one.
+ */
+function identityKeys(id, first, middle, last, dob, phones) {
   const keys = [];
-  const nm = (String(first || '') + '|' + String(last || '')).toUpperCase().replace(/[^A-Z|]/g, '');
-  const hasName = nm.replace('|', '').length > 0 && nm[0] !== '|' && nm[nm.length - 1] !== '|';
+  const up = x => String(x || '').toUpperCase().replace(/[^A-Z]/g, '');
+  const f = up(first), l = up(last);
   if (id) keys.push('ID:' + String(id).trim());
   const d = parseDate(dob);
-  if (hasName && d) keys.push('ND:' + nm + '|' + d.y + '-' + d.m + '-' + d.d);
+  if (f && l && d) keys.push('ND:' + f + '|' + l + '|' + d.y + '-' + d.m + '-' + d.d);
   (phones || []).forEach(p => {
     const digits = String(p || '').replace(/\D/g, '').slice(-10);
-    if (hasName && digits.length === 10) keys.push('NP:' + nm + '|' + digits);
+    if (f && l && digits.length === 10) keys.push('NP:' + f + '|' + l + '|' + digits);
   });
-  return keys;
+  keys.mi = up(middle).slice(0, 1);
+  return uniqKeys_(keys);
 }
+function uniqKeys_(keys) { const mi = keys.mi; const o = keys.filter((k, i) => keys.indexOf(k) === i); o.mi = mi; return o; }
 
 /**
- * Relationship report → union-find of people connected by "same person" or "has a relationship".
- * rows[0] = header. Returns {has(k), find(k), union(a,b), deceased:Set(keys), links, rows, deceasedCount}.
+ * Relationship report → union-find of people connected by "same person" or "has a relationship"
+ * (every relationship type; chains A–B–C = one group). rows[0] = header.
+ * Returns {has, find, union, deceased:Set(keys), mid:Map(key→Set(initials)), links, rows, deceasedCount}.
  */
 function buildRelGraph(rows, cfg) {
   const norm = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const h = rows[0].map(norm);
   const col = k => { let i = -1; cfg.REL_HEADERS[k].some(a => (i = h.indexOf(norm(a))) >= 0); return i; };
   const phoneCols = cfg.REL_HEADERS.PHONES.map(a => h.indexOf(norm(a))).filter(i => i >= 0);
-  const c = {}; ['ID', 'FIRST', 'LAST', 'DOB', 'DECEASED', 'R_ID', 'R_FIRST', 'R_LAST', 'R_DOB'].forEach(k => c[k] = col(k));
+  const c = {};
+  ['ID', 'FIRST', 'MIDDLE', 'LAST', 'DOB', 'DECEASED', 'R_ID', 'R_FIRST', 'R_MIDDLE', 'R_LAST', 'R_DOB'].forEach(k => c[k] = col(k));
   const v = (r, i) => i < 0 ? '' : clean_(r[i]);
 
   const parent = new Map();
   const find = k => { let x = k; while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
   const add = k => { if (!parent.has(k)) parent.set(k, k); };
   const union = (a, b) => { add(a); add(b); const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
+  const mid = new Map();
+  const noteMid = ks => ks.forEach(k => { if (ks.mi && k.indexOf('ID:') !== 0) { if (!mid.has(k)) mid.set(k, new Set()); mid.get(k).add(ks.mi); } });
   const deceased = new Set();
   let links = 0, n = 0, dc = 0;
 
   rows.slice(1).forEach(r => {
     if (!r.some(x => String(x).trim())) return;
     n++;
-    const ik = identityKeys(v(r, c.ID), v(r, c.FIRST), v(r, c.LAST), v(r, c.DOB), phoneCols.map(i => v(r, i)));
+    const ik = identityKeys(v(r, c.ID), v(r, c.FIRST), v(r, c.MIDDLE), v(r, c.LAST), v(r, c.DOB), phoneCols.map(i => v(r, i)));
     if (!ik.length) return;
     ik.forEach(k => union(ik[0], k));
+    noteMid(ik);
     if (v(r, c.DECEASED)) { if (!ik.some(k => deceased.has(k))) dc++; ik.forEach(k => deceased.add(k)); }
-    const rk = identityKeys(v(r, c.R_ID), v(r, c.R_FIRST), v(r, c.R_LAST), v(r, c.R_DOB), []);
-    if (rk.length) { rk.forEach(k => union(rk[0], k)); union(ik[0], rk[0]); links++; }
+    const rk = identityKeys(v(r, c.R_ID), v(r, c.R_FIRST), v(r, c.R_MIDDLE), v(r, c.R_LAST), v(r, c.R_DOB), []);
+    if (rk.length) { rk.forEach(k => union(rk[0], k)); noteMid(rk); union(ik[0], rk[0]); links++; }
   });
-  return { has: k => parent.has(k), find, union, deceased, links, rows: n, deceasedCount: dc };
+  return { has: k => parent.has(k), find, union, deceased, mid, links, rows: n, deceasedCount: dc };
 }
 
 /** Tag each record with _fam (relationship group) and _deceased. Unknown people → their own group. */
 function applyRelationships(records, g) {
   let matched = 0;
-  const keysOf = r => identityKeys(r.id, r.first || r.given, r.last, r.dob, [r.phone]);
+  const keysOf = r => identityKeys(r.id, r.first || r.given, r.middle, r.last, r.dob, r.phones || [r.phone]);
+  // A name key matches only if middle initials don't conflict (both present and different → no match).
+  const known = ks => ks.filter(k => g.has(k) && (!ks.mi || !g.mid.has(k) || g.mid.get(k).has(ks.mi)));
   records.forEach(r => {           // same person across rows/keys
-    const known = keysOf(r).filter(k => g.has(k));
-    for (let i = 1; i < known.length; i++) g.union(known[0], known[i]);
+    const kn = known(keysOf(r));
+    for (let i = 1; i < kn.length; i++) g.union(kn[0], kn[i]);
   });
   records.forEach(r => {
     const keys = keysOf(r);
-    const known = keys.filter(k => g.has(k));
-    if (known.length) matched++;
-    r._fam = known.length ? 'F:' + g.find(known[0]) : 'SOLO:' + (keys[0] || personKey_(r));
-    r._deceased = keys.some(k => g.deceased.has(k));
+    const kn = known(keys);
+    if (kn.length) matched++;
+    r._fam = kn.length ? 'F:' + g.find(kn[0]) : 'SOLO:' + (keys[0] || personKey_(r));
+    r._deceased = kn.some(k => g.deceased.has(k));
   });
   return { matched };
 }
@@ -572,7 +591,11 @@ function linkFor(r, cfg) {
   return '';
 }
 
-function personKey_(r) { return r.id ? 'ID:' + r.id : 'N:' + (r.name || '').toUpperCase(); }
+function personKey_(r) {
+  if (r.id) return 'ID:' + r.id;
+  const d = parseDate(r.dob);
+  return 'N:' + (r.name || '').toUpperCase() + (d ? '|' + d.y + '-' + d.m + '-' + d.d : '');
+}
 
 /**
  * Every policy row of one person that needs fixing (address ≠ label address; tie → all their rows).

@@ -13,7 +13,7 @@ AgencyBloc report → 1 label row per household, names combined, filtered by age
 2. Drag & drop report (.csv/.xlsx/.xls) or click to choose. Or "Use data already in Raw tab".
 2b. Modal asks: **upload Relationship report?** (drop file / Skip / use existing "Relationships" tab).
    - Used → same address shares a label ONLY if people are connected by a relationship (chains: A–B, B–C → one label). Unrelated people at same address → separate labels, Note "no relationship on file".
-   - People matched by Individual ID → name + DOB → name + phone (Cellular/Home/Business).
+   - Policy report has no Individual ID → people matched by First + Last + DOB (middle initial must agree when both have one), then First + Last + phone (policy: Cell/Home/Business Phone; relationship: Cellular/Home/Business Phone Number). Every relationship type counts.
    - "Leave deceased people off labels" (default on): anyone with a Deceased Date → Review tab, not labeled.
    - Skipped → everyone at same address shares a label (old behavior).
 3. Age (needs Date of Birth column): Under / Equal to / Over [age], Between [age]–[age] (inclusive), Turning [65] within [N] months. Age as of today; rows w/o valid DOB excluded when age filter on.
