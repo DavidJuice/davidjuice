@@ -187,7 +187,7 @@ function readFile(f) {
 
 $('useRaw').onclick = function () {
   busy('Reading "Raw" tab…');
-  google.script.run.withSuccessHandler(showFilters).withFailureHandler(fail).getFilterData();
+  google.script.run.withSuccessHandler(showFilters).withFailureHandler(fail).loadFromRaw();
 };
 
 // ---- Step 2: filters ----

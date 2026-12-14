@@ -45,7 +45,7 @@ const CONFIG = {
   },
   // Filters shown in the dialog (exact header names; missing ones are hidden).
   FILTERS: ['Agent Name', 'Coverage Type', 'Policy Status', 'Type', 'Status'],
-  FALLBACK: { FULL: 'B', ADDR1: 'O', ADDR2: 'P', ZIP: 'Q', CITY: 'R', STATE: 'S' },
+  FALLBACK: {},   // optional column letters if a header is missing, e.g. { ZIP: 'Q' } (letters shift if columns move)
   POLICY_LINK_TEMPLATE: 'https://app.agencybloc.com/policies/{id}/detail',     // used when Policy ID exists
   LINK_TEMPLATE: 'https://app.agencybloc.com/individuals/{id}/detail',         // fallback: no Policy ID
   INCLUDE_MIDDLE: true,       // "David M Ju" vs "David Ju"
@@ -83,10 +83,26 @@ function loadReport(rows) {
   const width = Math.max.apply(null, data.map(r => r.length));
   const grid = data.map(r => { const o = r.map(v => v == null ? '' : String(v)); while (o.length < width) o.push(''); return o; });
   const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const out = addFullName(grid, CONFIG);
   const sh = ss.getSheetByName(CONFIG.SOURCE_SHEET) || ss.insertSheet(CONFIG.SOURCE_SHEET);
   sh.clear();
-  sh.getRange(1, 1, grid.length, width).setNumberFormat('@').setValues(grid);
+  sh.getRange(1, 1, out.length, out[0].length).setNumberFormat('@').setValues(out);
   sh.setFrozenRows(1);
+  return getFilterData();
+}
+
+/** "Use data already in Raw tab": add/refresh Full Name column in place, then filter options. */
+function loadFromRaw() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.SOURCE_SHEET);
+  if (!sh || sh.getLastRow() < 2) throw new Error('No data in "' + CONFIG.SOURCE_SHEET + '" tab. Upload a report first.');
+  const all = sh.getDataRange().getDisplayValues();
+  const h = findHeaderRow(all, CONFIG);
+  if (h < 0) throw new Error('Header row not found in "' + CONFIG.SOURCE_SHEET + '".');
+  const fn = fullNameColumn(all.slice(h), CONFIG);
+  if (fn) {
+    if (fn.insert) sh.insertColumnBefore(fn.col + 1);
+    sh.getRange(h + 1, fn.col + 1, fn.values.length, 1).setNumberFormat('@').setValues(fn.values.map(v => [v]));
+  }
   return getFilterData();
 }
 
@@ -232,6 +248,37 @@ function writeFixes_(ss, labels, labelsGid) {
 }
 
 // ===== CORE (pure; no Sheets calls — testable) =====
+
+/**
+ * Full Name = TRIM(First Middle Last). Needs First and/or Last Name headers.
+ * Existing "Full Name" column → refilled in place (blank result keeps old value); else new column B.
+ * Returns {insert, col (0-based), values (header first)} or null.
+ */
+function fullNameColumn(grid, cfg) {
+  const norm = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const h = grid[0].map(norm);
+  const find = k => { let i = -1; cfg.HEADERS[k].some(a => (i = h.indexOf(norm(a))) >= 0); return i; };
+  const f = find('FIRST'), m = find('MIDDLE'), l = find('LAST');
+  if (f < 0 && l < 0) return null;
+  const existing = h.indexOf('fullname');
+  const cell = (r, i) => i < 0 ? '' : String(r[i] == null ? '' : r[i]);
+  const values = ['Full Name'].concat(grid.slice(1).map(r => {
+    const v = [cell(r, f), cell(r, m), cell(r, l)].join(' ').replace(/\s+/g, ' ').trim();
+    return v || (existing >= 0 ? cell(r, existing) : '');
+  }));
+  return existing >= 0 ? { insert: false, col: existing, values } : { insert: true, col: 1, values };
+}
+
+/** Grid with Full Name column added/refilled (see fullNameColumn). */
+function addFullName(grid, cfg) {
+  const fn = fullNameColumn(grid, cfg);
+  if (!fn) return grid;
+  return grid.map((r, i) => {
+    const o = r.slice();
+    if (fn.insert) o.splice(fn.col, 0, fn.values[i]); else o[fn.col] = fn.values[i];
+    return o;
+  });
+}
 
 /** Index of header row: first of top 15 rows with an Address header + a name header. */
 function findHeaderRow(rows, cfg) {
@@ -653,4 +700,4 @@ function writeSheet_(ss, name, header, rows) {
 }
 
 // Node test hook (ignored by Apps Script)
-if (typeof module !== 'undefined') module.exports = { parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
+if (typeof module !== 'undefined') module.exports = { fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
