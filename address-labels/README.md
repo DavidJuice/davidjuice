@@ -20,7 +20,7 @@ Full Name · Address · Address 2 · City · State · Zip Code · Note · Person
 - Person N = person's name, linked to `https://app.agencybloc.com/individuals/{Individual ID}/detail`. One column per person; # columns = largest household.
 - Names: same last → "David & Jane Ju"; different → "David Ju & Jane Kim".
 - >5 people → yellow + Note. Fuzzy street match / city mismatch → light orange + Note.
-- Different address in same household (street typo / city): majority address used on label; people with the other address → Note links ("Fix in AgencyBloc: Jane Kim"), red Person cells, and **Address Fixes** tab (1 row per person, linked, their address vs label address). Tie → everyone linked.
+- Different address in same household (street typo / city): majority address used on label; people with the other address → Note links ("Fix in AgencyBloc: Jane Kim"), red Person cells, and **Address Fixes** tab (1 row per person, linked, their address vs label address). Differing cells (Address / City) in red. Tie → everyone linked.
 - Review tab: rows w/ no address (not labeled) or no name, with Raw row #.
 
 ## Columns (found by header name; header row auto-detected in top 15 rows)

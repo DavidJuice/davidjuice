@@ -50,7 +50,8 @@ const CONFIG = {
   MAX_PEOPLE: 5,              // more than this → highlight + note
   HIGHLIGHT_MAX: '#ffd966',   // yellow: > MAX_PEOPLE
   HIGHLIGHT_OTHER: '#fce5cd', // light orange: fuzzy match / city mismatch
-  FIX_FONT: '#c5221f',        // red text: Person cells whose AgencyBloc address needs fixing
+  FIX_FONT: '#c5221f',
+  FIX_FILL: '#f4cccc',        // light red fill: Address Fixes cells that differ from label        // red text: Person cells whose AgencyBloc address needs fixing
   FUZZY_MAX_EDITS: 2,         // street-name typo tolerance; 0 = disable fuzzy
   FUZZY_MIN_LENGTH: 5,        // don't fuzzy-match short street names (e.g. "OAK" vs "ASH")
 };
@@ -222,11 +223,12 @@ function noteText_(h) {
 function writeFixes_(ss, labels) {
   const header = ['Person (click to open AgencyBloc)', 'Issue', 'Their Address', 'Their Address 2', 'Their City', 'State', 'Zip',
                   'Label Uses', 'Labels Row'];
-  const rows = [], urls = [];
+  const rows = [], urls = [], diffs = [];
   labels.forEach((h, i) => h.fixes.forEach(f => {
     rows.push([f.name, f.issue, f.addr1, f.addr2, f.city, f.state, f.zip,
                [h.addr1, h.addr2].filter(Boolean).join(' ') + ', ' + h.city + ' ' + h.state + ' ' + h.zip, String(i + 2)]);
     urls.push(f.url);
+    diffs.push(f);
   }));
   const sh = writeSheet_(ss, CONFIG.FIXES_SHEET, header, rows);
   if (rows.length) {
@@ -235,6 +237,15 @@ function writeFixes_(ss, labels) {
       if (urls[k]) b.setLinkUrl(urls[k]);
       return [b.build()];
     }));
+    // Red = the exact cells that disagree with the label address (col C Address, col E City).
+    diffs.forEach((f, k) => {
+      const r = k + 2;
+      const cells = [];
+      if (f.diffStreet) cells.push(3);
+      if (f.diffCity) cells.push(5);
+      cells.forEach(c => sh.getRange(r, c).setFontColor(CONFIG.FIX_FONT).setFontWeight('bold').setBackground(CONFIG.FIX_FILL));
+      if (cells.length) sh.getRange(r, 2).setFontColor(CONFIG.FIX_FONT);
+    });
   }
   return rows.length;
 }
@@ -490,6 +501,8 @@ function groupHouseholds(records, cfg) {
         name: x.rec.name || ('ID ' + x.rec.id),
         url: x.rec.id ? cfg.LINK_TEMPLATE.replace('{id}', encodeURIComponent(x.rec.id)) : '',
         id: x.rec.id,
+        diffStreet: x.rec._street !== v.majority.street,
+        diffCity: x.rec._city !== v.majority.city,
         issue: v.tie ? 'Household addresses disagree (tie) — confirm which is correct'
           : [x.rec._street !== v.majority.street ? 'Street spelling' : '', x.rec._city !== v.majority.city ? 'City' : '']
               .filter(Boolean).join(' + ') + ' differs',
