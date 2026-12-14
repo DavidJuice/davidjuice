@@ -265,9 +265,9 @@ function showResult(r) {
     '<tr><td>Skipped (no address)</td><td>' + r.skipped + '</td></tr>' +
     '<tr><td>Labels flagged (see Note column)</td><td>' + r.flagged + '</td></tr>' +
     '<tr><td>Review tab items</td><td>' + r.review + '</td></tr>' +
-    '<tr><td>People with an address to fix (Address Fixes tab)</td><td><b>' + r.fixes + '</b></td></tr></table>' +
-    (r.noIdColumn ? '<p class="err">No "Policy ID" or "Individual ID" column found — no AgencyBloc links added.</p>'
-      : r.noPolicyColumn ? '<p class="err">No "Policy ID" column found — links go to the Individual page instead.</p>' : '') +
+    '<tr><td>Policies with an address to fix (Address Fixes tab)</td><td><b>' + r.fixes + '</b></td></tr></table>' +
+    (r.noIdColumn ? '<p class="err">No "Policy ID" or "Individual ID" column found — Address Fixes rows will have no AgencyBloc links.</p>'
+      : r.noPolicyColumn ? '<p class="err">No "Policy ID" column found — Address Fixes links go to the Individual page instead.</p>' : '') +
     '<p class="muted">Columns used: ' + esc(r.columns) + '</p>';
   msg('Labels written to the "Labels" tab.', 'ok');
   go(3);
