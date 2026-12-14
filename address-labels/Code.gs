@@ -504,6 +504,7 @@ function groupHouseholds(records, cfg) {
     if (!g && cfg.FUZZY_MAX_EDITS > 0 && p.house && p.street.length >= cfg.FUZZY_MIN_LENGTH) {
       (byLoose[p.loose] || []).some(cand => {
         if (cand.parts.street.length >= cfg.FUZZY_MIN_LENGTH &&
+            sameNumbers_(cand.parts.street, p.street) &&        // never merge "...308" with "...315"
             levenshtein(cand.parts.street, p.street) <= cfg.FUZZY_MAX_EDITS) {
           g = cand; g.fuzzy = true; return true;
         }
@@ -605,7 +606,11 @@ function parseAddress(rec) {
       // Skip stacked designators: "APT #3", "UNIT NO 3"
       let j = i + 1;
       while (j < tokens.length && UNIT_WORDS.indexOf(tokens[j]) >= 0) j++;
-      if (j < tokens.length) { unit.push(tokens[j].replace(/-/g, '')); i = j; }
+      // Unit value = all tokens up to the next designator: "UNIT R 315" → "R315", "#R-315" → "R315"
+      const val = [];
+      while (j < tokens.length && UNIT_WORDS.indexOf(tokens[j]) < 0 && !FLOOR_BLDG[tokens[j]]) val.push(tokens[j++]);
+      if (val.length) unit.push(val.join('').replace(/-/g, ''));
+      i = j - 1;
       continue;
     }
     if (FLOOR_BLDG[t] && i + 1 < tokens.length) {
@@ -641,6 +646,12 @@ function formatZip(z) {
   if (!d) return '';
   if (d.length > 5 && d.length <= 9) return ('000000000' + d).slice(-9).replace(/^(\d{5})(\d{4})$/, '$1-$2');
   return ('00000' + d).slice(-5);
+}
+
+/** True if both strings contain the same numbers in the same order (typo tolerance is letters-only). */
+function sameNumbers_(a, b) {
+  const n = x => (x.match(/\d+/g) || []).join(',');
+  return n(a) === n(b);
 }
 
 function levenshtein(a, b) {

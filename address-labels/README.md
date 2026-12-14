@@ -30,5 +30,5 @@ Edit `CONFIG` at top of Code.gs if AgencyBloc header names differ.
 
 ## Matching
 - Address + Address 2 combined, normalized (St/Street, Apt/Unit/#/Ste, N/North, PO Box, punctuation, case).
-- Same household = ZIP5 + house # + street + unit. Fuzzy street (≤2 typos) → merged + flagged.
+- Same household = ZIP5 + house # + street + unit (unit = everything after Unit/Apt/#/Ste, e.g. "Unit R 315" → R315). Fuzzy street (≤2 letter typos, numbers must match exactly) → merged + flagged.
 - Same person on multiple rows (multiple policies) → listed once (dedup by Individual ID).
