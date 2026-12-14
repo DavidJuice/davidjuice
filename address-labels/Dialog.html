@@ -9,9 +9,11 @@
   h3 { font-size: 14px; margin: 10px 0 6px; }
   .step { display: none; }
   .step.active { display: block; }
-  #drop { border: 2px dashed #9aa0a6; border-radius: 8px; padding: 36px 12px; text-align: center; cursor: pointer; background: #f8f9fa; }
-  #drop.over { border-color: #1a73e8; background: #e8f0fe; }
-  #drop b { color: #1a73e8; }
+  #drop, #drop2 { border: 2px dashed #9aa0a6; border-radius: 8px; padding: 36px 12px; text-align: center; cursor: pointer; background: #f8f9fa; }
+  #drop.over, #drop2.over { border-color: #1a73e8; background: #e8f0fe; }
+  #drop b, #drop2 b { color: #1a73e8; }
+  #relBar { border: 1px solid #dadce0; border-radius: 6px; padding: 6px 8px; margin-bottom: 10px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  #relBar a { color: #1a73e8; cursor: pointer; }
   .muted { color: #5f6368; font-size: 12px; }
   .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
   button { font-size: 13px; padding: 7px 14px; border-radius: 4px; border: 1px solid #dadce0; background: #fff; cursor: pointer; }
@@ -55,10 +57,31 @@
   </div>
 </div>
 
+<!-- STEP 1b: relationship report (optional) -->
+<div id="stepRel" class="step">
+  <h3>Also upload the Relationship report?</h3>
+  <p class="muted" style="margin-top:0">With it: people at the same address share a label <b>only if they have a relationship</b> in AgencyBloc
+    (matched by Individual ID, then name + DOB, then name + phone). Without it: everyone at the same address shares a label.</p>
+  <div id="drop2">
+    <div style="font-size:15px">Drag &amp; drop the Relationship report here</div>
+    <div class="muted" style="margin:6px 0">or <b>click to choose a file</b> (.csv, .xlsx, .xls)</div>
+    <input type="file" id="file2" accept=".csv,.xlsx,.xls,.tsv,.txt" hidden>
+  </div>
+  <div class="row">
+    <button onclick="skipRel()">Skip — combine by address only</button>
+    <button id="useRelTab" class="hide" onclick="useRelTab()"></button>
+  </div>
+</div>
+
 <!-- STEP 2: filters -->
 <div id="step2" class="step">
   <h3>2. Filter (leave all checked = no filter)</h3>
   <div id="missing" class="muted"></div>
+  <div id="relBar">
+    <span id="relText"></span>
+    <label id="decWrap" class="hide"><input type="checkbox" id="excludeDec" checked> Leave deceased people off labels</label>
+    <a onclick="go('stepRel')">change</a>
+  </div>
   <div id="ageBox">
     <div class="line">
       <b>Age (from DOB)</b>
@@ -78,7 +101,7 @@
   </div>
   <div id="filters" class="filters"></div>
   <div class="row">
-    <button onclick="go(1)">← Back</button>
+    <button onclick="go('step1')">← Back</button>
     <span style="flex:1"></span>
     <span><span id="count">0</span> of <span id="total">0</span> rows match</span>
     <button id="build" class="primary">Build Labels</button>
@@ -90,7 +113,7 @@
   <h3>3. Done</h3>
   <div id="summary"></div>
   <div class="row">
-    <button onclick="go(2)">← Change filters</button>
+    <button onclick="go('step2')">← Change filters</button>
     <button class="primary" onclick="google.script.host.close()">Close</button>
   </div>
 </div>
@@ -147,21 +170,23 @@ function ageUi() {
 }
 
 function $(id) { return document.getElementById(id); }
-function go(n) { ['step1','step2','step3'].forEach(function (s, i) { $(s).classList.toggle('active', i + 1 === n); }); if (n !== 3) msg(''); }
+function go(id) { ['step1', 'stepRel', 'step2', 'step3'].forEach(function (s) { $(s).classList.toggle('active', s === id); }); if (id !== 'step3') msg(''); }
 function msg(t, cls) { $('msg').className = cls || ''; $('msg').innerHTML = t; }
 function busy(t) { msg('<span class="spin"></span>' + t); }
 function fail(e) { msg('Error: ' + (e && e.message ? e.message : e), 'err'); }
 function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 
-// ---- Step 1: file in ----
-var drop = $('drop'), fileIn = $('file');
-drop.onclick = function () { fileIn.click(); };
-fileIn.onchange = function () { if (fileIn.files[0]) readFile(fileIn.files[0]); fileIn.value = ''; };
-['dragenter', 'dragover'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('over'); }); });
-['dragleave', 'drop'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove('over'); }); });
-drop.addEventListener('drop', function (e) { var f = e.dataTransfer.files[0]; if (f) readFile(f); });
+// ---- File reading (shared by both drop zones) ----
+function dropZone(zoneId, inputId, onRows) {
+  var zone = $(zoneId), input = $(inputId);
+  zone.onclick = function () { input.click(); };
+  input.onchange = function () { if (input.files[0]) readFile(input.files[0], onRows); input.value = ''; };
+  ['dragenter', 'dragover'].forEach(function (ev) { zone.addEventListener(ev, function (e) { e.preventDefault(); zone.classList.add('over'); }); });
+  ['dragleave', 'drop'].forEach(function (ev) { zone.addEventListener(ev, function (e) { e.preventDefault(); zone.classList.remove('over'); }); });
+  zone.addEventListener('drop', function (e) { var f = e.dataTransfer.files[0]; if (f) readFile(f, onRows); });
+}
 
-function readFile(f) {
+function readFile(f, onRows) {
   if (typeof XLSX === 'undefined') return fail('File reader library did not load (check internet / firewall).');
   busy('Reading ' + esc(f.name) + '…');
   var fr = new FileReader();
@@ -177,18 +202,48 @@ function readFile(f) {
       // raw:false → text as displayed (keeps IDs/ZIPs as text)
       var rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '', blankrows: false });
       if (!rows.length) return fail('No rows found in file.');
-      busy('Uploading ' + rows.length + ' rows to the "Raw" tab…');
-      google.script.run.withSuccessHandler(showFilters).withFailureHandler(fail).loadReport(rows);
+      onRows(rows);
     } catch (err) { fail(err); }
   };
   fr.onerror = function () { fail('Could not read file.'); };
   fr.readAsArrayBuffer(f);
 }
 
+// ---- Step 1: main report ----
+dropZone('drop', 'file', function (rows) {
+  busy('Uploading ' + rows.length + ' rows to the "Raw" tab…');
+  google.script.run.withSuccessHandler(askRel).withFailureHandler(fail).loadReport(rows);
+});
+
 $('useRaw').onclick = function () {
   busy('Reading "Raw" tab…');
-  google.script.run.withSuccessHandler(showFilters).withFailureHandler(fail).loadFromRaw();
+  google.script.run.withSuccessHandler(askRel).withFailureHandler(fail).loadFromRaw();
 };
+
+// ---- Step 1b: relationship report ----
+var REL = { use: false, info: null };
+function askRel(d) {
+  DATA = d;
+  var r = d.rel || {};
+  $('useRelTab').classList.toggle('hide', !r.exists);
+  if (r.exists) $('useRelTab').textContent = 'Use existing "Relationships" tab (' + r.rows + ' rows, ' + r.links + ' relationships)';
+  msg('');
+  go('stepRel');
+}
+dropZone('drop2', 'file2', function (rows) {
+  busy('Uploading ' + rows.length + ' rows to the "Relationships" tab…');
+  google.script.run.withSuccessHandler(function (info) { REL = { use: true, info: info }; showFilters(DATA); })
+    .withFailureHandler(fail).loadRelationships(rows);
+});
+function skipRel() { REL = { use: false, info: null }; showFilters(DATA); }
+function useRelTab() { REL = { use: true, info: DATA.rel }; showFilters(DATA); }
+function relUi() {
+  $('relText').innerHTML = REL.use
+    ? '<b>Relationship report: used</b> (' + REL.info.rows + ' rows, ' + REL.info.links + ' relationships' +
+      (REL.info.deceased ? ', ' + REL.info.deceased + ' deceased' : '') + ') — same address shares a label only if related.'
+    : '<b>Relationship report: not used</b> — everyone at the same address shares a label.';
+  $('decWrap').classList.toggle('hide', !REL.use);
+}
 
 // ---- Step 2: filters ----
 function showFilters(d) {
@@ -211,7 +266,8 @@ function showFilters(d) {
       }).join('') + '</div></div>';
   }).join('');
   recount();
-  go(2);
+  relUi();
+  go('step2');
 }
 
 function toggle(fi, vi, on) { var v = DATA.filters[fi].values[vi].v; on ? SEL[fi].add(v) : SEL[fi].delete(v); recount(); }
@@ -252,7 +308,7 @@ $('build').onclick = function () {
   });
   $('build').disabled = true;
   busy('Building labels…');
-  google.script.run.withSuccessHandler(showResult).withFailureHandler(function (e) { $('build').disabled = false; fail(e); }).buildLabelsFiltered(sel, ageSpec());
+  google.script.run.withSuccessHandler(showResult).withFailureHandler(function (e) { $('build').disabled = false; fail(e); }).buildLabelsFiltered(sel, ageSpec(), { useRel: REL.use, excludeDeceased: REL.use && $('excludeDec').checked });
 };
 
 // ---- Step 3: result ----
@@ -262,6 +318,9 @@ function showResult(r) {
     '<tr><td>Rows after filter</td><td><b>' + r.inputRows + '</b></td></tr>' +
     '<tr><td>Labels created</td><td><b>' + r.labels + '</b></td></tr>' +
     '<tr><td>Rows merged into a household</td><td>' + r.merged + '</td></tr>' +
+    (r.rel ? '<tr><td>Same address, no relationship → separate labels</td><td>' + r.rel.split + '</td></tr>' +
+      '<tr><td>Rows matched to the Relationship report</td><td>' + r.rel.matched + ' of ' + r.inputRows + '</td></tr>' : '') +
+    (r.deceased ? '<tr><td>Deceased — left off labels (see Review)</td><td>' + r.deceased + '</td></tr>' : '') +
     '<tr><td>Skipped (no address)</td><td>' + r.skipped + '</td></tr>' +
     '<tr><td>Labels flagged (see Note column)</td><td>' + r.flagged + '</td></tr>' +
     '<tr><td>Review tab items</td><td>' + r.review + '</td></tr>' +
@@ -270,7 +329,7 @@ function showResult(r) {
       : r.noPolicyColumn ? '<p class="err">No "Policy ID" column found — Address Fixes links go to the Individual page instead.</p>' : '') +
     '<p class="muted">Columns used: ' + esc(r.columns) + '</p>';
   msg('Labels written to the "Labels" tab.', 'ok');
-  go(3);
+  go('step3');
 }
 </script>
 </body>

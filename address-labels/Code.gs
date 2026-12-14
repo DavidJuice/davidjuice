@@ -28,6 +28,7 @@ const CONFIG = {
   OUTPUT_SHEET: 'Labels',
   REVIEW_SHEET: 'Review',
   FIXES_SHEET: 'Address Fixes',
+  REL_SHEET: 'Relationships',
   // Header aliases (matched case/space/punctuation-insensitive, first match wins).
   HEADERS: {
     ID:     ['Individual ID', 'Individual Id', 'IndividualID'],
@@ -42,6 +43,20 @@ const CONFIG = {
     CITY:   ['City'],
     STATE:  ['State'],
     DOB:    ['Date of Birth', 'DOB', 'Birth Date', 'Birthdate'],
+    PHONE:  ['Phone', 'Phone Number', 'Cellular Phone Number', 'Cell Phone', 'Mobile Phone', 'Home Phone Number', 'Home Phone'],
+  },
+  // Relationship report (AgencyBloc) headers.
+  REL_HEADERS: {
+    ID:       ['Individual - ID'],
+    FIRST:    ['Individual - First Name'],
+    LAST:     ['Individual - Last Name'],
+    DOB:      ['Individual - DOB'],
+    DECEASED: ['Deceased Date'],
+    PHONES:   ['Cellular Phone Number', 'Home Phone Number', 'Business Phone Number'],   // all used
+    R_ID:     ['Relationship - Individual ID'],
+    R_FIRST:  ['Relationship - First Name'],
+    R_LAST:   ['Relationship - Last Name'],
+    R_DOB:    ['Relationship - DOB'],
   },
   // Filters shown in the dialog (exact header names; missing ones are hidden).
   FILTERS: ['Agent Name', 'Coverage Type', 'Policy Status', 'Type', 'Status'],
@@ -53,7 +68,7 @@ const CONFIG = {
   HIGHLIGHT_MAX: '#ffd966',   // yellow: > MAX_PEOPLE
   HIGHLIGHT_OTHER: '#fce5cd', // light orange: fuzzy match / city mismatch
   FIX_FONT: '#c5221f',
-  FIX_FILL: '#f4cccc',        // light red fill: Address Fixes cells that differ from label        // red text: Person cells whose AgencyBloc address needs fixing
+  FIX_FILL: '#f4cccc',        // light red fill: Address Fixes cells that differ from label
   FUZZY_MAX_EDITS: 2,         // near-match FLAG tolerance (never merges); 0 = no typo flags
   FUZZY_MIN_LENGTH: 5,        // don't fuzzy-match short street names (e.g. "OAK" vs "ASH")
 };
@@ -106,6 +121,39 @@ function loadFromRaw() {
   return getFilterData();
 }
 
+/** Relationship report rows → "Relationships" tab → summary. */
+function loadRelationships(rows) {
+  if (!rows || !rows.length) throw new Error('File is empty.');
+  const h = findRelHeaderRow(rows, CONFIG);
+  if (h < 0) throw new Error('Not a relationship report: need "Individual - ID" and "Relationship - Individual ID" headers in the first 15 rows.');
+  const data = rows.slice(h);
+  const width = Math.max.apply(null, data.map(r => r.length));
+  const grid = data.map(r => { const o = r.map(v => v == null ? '' : String(v)); while (o.length < width) o.push(''); return o; });
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(CONFIG.REL_SHEET) || ss.insertSheet(CONFIG.REL_SHEET);
+  sh.clear();
+  sh.getRange(1, 1, grid.length, width).setNumberFormat('@').setValues(grid);
+  sh.setFrozenRows(1);
+  return relSummary();
+}
+
+/** Summary of the existing Relationships tab (or {exists:false}). */
+function relSummary() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.REL_SHEET);
+  if (!sh || sh.getLastRow() < 2) return { exists: false };
+  const g = buildRelGraph(readRel_(), CONFIG);
+  return { exists: true, rows: g.rows, links: g.links, deceased: g.deceasedCount };
+}
+
+function readRel_() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.REL_SHEET);
+  if (!sh || sh.getLastRow() < 2) throw new Error('No "' + CONFIG.REL_SHEET + '" tab. Upload the relationship report first.');
+  const all = sh.getDataRange().getDisplayValues();
+  const h = findRelHeaderRow(all, CONFIG);
+  if (h < 0) throw new Error('Relationship headers not found in "' + CONFIG.REL_SHEET + '" tab.');
+  return all.slice(h);
+}
+
 /** Filter options + per-row filter values (for live counts in the dialog). */
 function getFilterData() {
   const all = readRaw_();
@@ -119,6 +167,7 @@ function getFilterData() {
   });
   const cols = resolveColumns(header, CONFIG);
   return {
+    rel: relSummary(),
     total: body.length,
     hasDob: cols.DOB != null,
     dobs: cols.DOB == null ? [] : body.map(r => { const d = parseDate(r[cols.DOB]); return d ? d.y + '-' + d.m + '-' + d.d : ''; }),
@@ -129,7 +178,9 @@ function getFilterData() {
 }
 
 /** sel = {"Agent Name": ["Jane Doe", ...], ...}; a filter left out = no filter. */
-function buildLabelsFiltered(sel, age) {
+/** opts = {useRel: bool, excludeDeceased: bool} */
+function buildLabelsFiltered(sel, age, opts) {
+  opts = opts || {};
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const all = readRaw_();
   const header = all[0];
@@ -143,10 +194,23 @@ function buildLabelsFiltered(sel, age) {
     first: get(x.r, 'FIRST'), middle: get(x.r, 'MIDDLE'), last: get(x.r, 'LAST'), full: get(x.r, 'FULL'),
     addr1: get(x.r, 'ADDR1'), addr2: get(x.r, 'ADDR2'),
     zip: get(x.r, 'ZIP'), city: get(x.r, 'CITY'), state: get(x.r, 'STATE'),
+    dob: get(x.r, 'DOB'), phone: get(x.r, 'PHONE'),
   })).map(r => toPerson(r, CONFIG))
     .filter(r => r.name || r.addr1 || r.addr2);
 
-  const result = groupHouseholds(records, CONFIG);
+  let rel = null, deceased = [];
+  let input = records;
+  if (opts.useRel) {
+    rel = buildRelGraph(readRel_(), CONFIG);
+    const a = applyRelationships(records, rel);
+    if (opts.excludeDeceased) {
+      deceased = records.filter(r => r._deceased);
+      input = records.filter(r => !r._deceased);
+    }
+    rel.matched = a.matched;
+  }
+  const result = groupHouseholds(input, CONFIG, { useRel: !!rel });
+  deceased.forEach(r => result.review.push(['Deceased (Relationship report) — not labeled', r.name, r.addr1, r.addr2, r.city, r.state, r.zip, String(r.row)]));
   const labelsGid = (ss.getSheetByName(CONFIG.OUTPUT_SHEET) || ss.insertSheet(CONFIG.OUTPUT_SHEET)).getSheetId();
   const fx = writeFixes_(ss, result.labels, labelsGid);
   writeLabels_(ss, result.labels, fx);
@@ -159,7 +223,9 @@ function buildLabelsFiltered(sel, age) {
   return {
     inputRows: records.length,
     labels: result.labels.length,
-    merged: records.length - result.labels.length - result.skipped,
+    merged: input.length - result.labels.length - result.skipped,
+    deceased: deceased.length,
+    rel: rel ? { links: rel.links, matched: rel.matched, people: input.length, split: result.relSplit } : null,
     skipped: result.skipped,
     flagged: result.labels.filter(h => h.note).length,
     review: result.review.length,
@@ -313,6 +379,82 @@ function filterRows(body, header, sel, cfg, age, today) {
     out.push({ r, i });
   });
   return out;
+}
+
+// ===== RELATIONSHIPS =====
+
+function findRelHeaderRow(rows, cfg) {
+  const norm = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  for (let i = 0; i < Math.min(15, rows.length); i++) {
+    const h = (rows[i] || []).map(norm);
+    if (h.indexOf(norm(cfg.REL_HEADERS.ID[0])) >= 0 && h.indexOf(norm(cfg.REL_HEADERS.R_ID[0])) >= 0) return i;
+  }
+  return -1;
+}
+
+/** Identity keys for one person: ID, name+DOB, name+phone (10 digits). Same person if any key matches. */
+function identityKeys(id, first, last, dob, phones) {
+  const keys = [];
+  const nm = (String(first || '') + '|' + String(last || '')).toUpperCase().replace(/[^A-Z|]/g, '');
+  const hasName = nm.replace('|', '').length > 0 && nm[0] !== '|' && nm[nm.length - 1] !== '|';
+  if (id) keys.push('ID:' + String(id).trim());
+  const d = parseDate(dob);
+  if (hasName && d) keys.push('ND:' + nm + '|' + d.y + '-' + d.m + '-' + d.d);
+  (phones || []).forEach(p => {
+    const digits = String(p || '').replace(/\D/g, '').slice(-10);
+    if (hasName && digits.length === 10) keys.push('NP:' + nm + '|' + digits);
+  });
+  return keys;
+}
+
+/**
+ * Relationship report → union-find of people connected by "same person" or "has a relationship".
+ * rows[0] = header. Returns {has(k), find(k), union(a,b), deceased:Set(keys), links, rows, deceasedCount}.
+ */
+function buildRelGraph(rows, cfg) {
+  const norm = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const h = rows[0].map(norm);
+  const col = k => { let i = -1; cfg.REL_HEADERS[k].some(a => (i = h.indexOf(norm(a))) >= 0); return i; };
+  const phoneCols = cfg.REL_HEADERS.PHONES.map(a => h.indexOf(norm(a))).filter(i => i >= 0);
+  const c = {}; ['ID', 'FIRST', 'LAST', 'DOB', 'DECEASED', 'R_ID', 'R_FIRST', 'R_LAST', 'R_DOB'].forEach(k => c[k] = col(k));
+  const v = (r, i) => i < 0 ? '' : clean_(r[i]);
+
+  const parent = new Map();
+  const find = k => { let x = k; while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
+  const add = k => { if (!parent.has(k)) parent.set(k, k); };
+  const union = (a, b) => { add(a); add(b); const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
+  const deceased = new Set();
+  let links = 0, n = 0, dc = 0;
+
+  rows.slice(1).forEach(r => {
+    if (!r.some(x => String(x).trim())) return;
+    n++;
+    const ik = identityKeys(v(r, c.ID), v(r, c.FIRST), v(r, c.LAST), v(r, c.DOB), phoneCols.map(i => v(r, i)));
+    if (!ik.length) return;
+    ik.forEach(k => union(ik[0], k));
+    if (v(r, c.DECEASED)) { if (!ik.some(k => deceased.has(k))) dc++; ik.forEach(k => deceased.add(k)); }
+    const rk = identityKeys(v(r, c.R_ID), v(r, c.R_FIRST), v(r, c.R_LAST), v(r, c.R_DOB), []);
+    if (rk.length) { rk.forEach(k => union(rk[0], k)); union(ik[0], rk[0]); links++; }
+  });
+  return { has: k => parent.has(k), find, union, deceased, links, rows: n, deceasedCount: dc };
+}
+
+/** Tag each record with _fam (relationship group) and _deceased. Unknown people → their own group. */
+function applyRelationships(records, g) {
+  let matched = 0;
+  const keysOf = r => identityKeys(r.id, r.first || r.given, r.last, r.dob, [r.phone]);
+  records.forEach(r => {           // same person across rows/keys
+    const known = keysOf(r).filter(k => g.has(k));
+    for (let i = 1; i < known.length; i++) g.union(known[0], known[i]);
+  });
+  records.forEach(r => {
+    const keys = keysOf(r);
+    const known = keys.filter(k => g.has(k));
+    if (known.length) matched++;
+    r._fam = known.length ? 'F:' + g.find(known[0]) : 'SOLO:' + (keys[0] || personKey_(r));
+    r._deceased = keys.some(k => g.deceased.has(k));
+  });
+  return { matched };
 }
 
 // ===== AGE (keep in sync with Dialog.html) =====
@@ -490,7 +632,8 @@ function listJoin(a) {
  * Near-matches (street typo ≤ FUZZY_MAX_EDITS letters, or same street but different city) are NOT
  * combined: they stay separate labels, get flagged, and their people go to the Address Fixes tab.
  */
-function groupHouseholds(records, cfg) {
+function groupHouseholds(records, cfg, opts) {
+  opts = opts || {};
   const groups = [];          // {key, parts, recs[]}
   const byKey = {};
   const byLoose = {};         // zip|house|unit → [group]
@@ -530,10 +673,31 @@ function groupHouseholds(records, cfg) {
     if (!rec.name) review.push(['Missing name', '', rec.addr1, rec.addr2, rec.city, rec.state, rec.zip, String(rec.row)]);
   });
 
-  // Clusters of near-matching labels → majority address = likely correct; others → Address Fixes.
+  // Label units: whole address group, or (with relationship report) one unit per relationship group.
+  const units = [];
+  const unitsOfGroup = {};
+  let relSplit = 0;
+  groups.forEach(g => {
+    let parts = [g.recs];
+    if (opts.useRel) {
+      const byFam = {}, order = [];
+      g.recs.forEach(r => { if (!byFam[r._fam]) { byFam[r._fam] = []; order.push(r._fam); } byFam[r._fam].push(r); });
+      parts = order.map(f => byFam[f]);
+      if (parts.length > 1) relSplit += parts.length - 1;
+    }
+    unitsOfGroup[g.idx] = parts.map(recs => {
+      const u = { idx: units.length, g, recs };
+      recs.forEach(r => { r._unit = u.idx; });
+      units.push(u);
+      return u;
+    });
+  });
+  const rowsOf = gs => [].concat.apply([], gs.map(g => unitsOfGroup[g.idx].map(u => u.idx + 2)));
+
+  // Clusters of near-matching addresses → majority address = likely correct; others → Address Fixes.
   const clusters = {};
   groups.forEach(g => { const c = find(g.idx); (clusters[c] = clusters[c] || []).push(g); });
-  const fixesByGroup = {}, nearNote = {};
+  const fixesByUnit = {}, nearNote = {};
   Object.keys(clusters).forEach(c => {
     const gs = clusters[c];
     if (gs.length < 2) return;
@@ -544,8 +708,8 @@ function groupHouseholds(records, cfg) {
     v.minority.forEach(x => {
       const pols = fixPolicies(recs, x.pk, v, cfg);
       if (!pols.length) return;
-      const gi = x.rec._group;
-      (fixesByGroup[gi] = fixesByGroup[gi] || []).push({
+      const ui = x.rec._unit;
+      (fixesByUnit[ui] = fixesByUnit[ui] || []).push({
         name: x.rec.name || ('ID ' + x.rec.id),
         id: x.rec.id,
         policies: pols,
@@ -558,32 +722,33 @@ function groupHouseholds(records, cfg) {
     gs.forEach(g => {
       const others = gs.filter(o => o !== g);
       const why = uniq_(others.map(o => o.parts.street !== g.parts.street ? 'street spelling differs' : 'city differs'));
-      nearNote[g.idx] = 'NOT combined — possibly same address as Labels row ' + others.map(o => o.idx + 2).join(', ') +
+      nearNote[g.idx] = 'NOT combined — possibly same address as Labels row ' + rowsOf(others).join(', ') +
         ' (' + why.join(', ') + ')' + (v.tie ? '; tie' : '');
     });
   });
 
-  const labels = groups.map(g => {
-    const n = formatNames(g.recs);
+  const labels = units.map(u => {
+    const n = formatNames(u.recs);
     const notes = [];
     let color = '';
     if (n.count > cfg.MAX_PEOPLE) {
       notes.push(n.count + ' people at this address (>' + cfg.MAX_PEOPLE + ')');
       color = cfg.HIGHLIGHT_MAX;
     }
-    if (nearNote[g.idx]) notes.push(nearNote[g.idx]);
-    if (notes.length && !color) color = cfg.HIGHLIGHT_OTHER;
-    const best = pickBestAddress_(g.recs);
+    if (nearNote[u.g.idx]) { notes.push(nearNote[u.g.idx]); if (!color) color = cfg.HIGHLIGHT_OTHER; }
+    const sibs = unitsOfGroup[u.g.idx].filter(o => o !== u);
+    if (sibs.length) notes.push('Same address as Labels row ' + sibs.map(o => o.idx + 2).join(', ') + ' — no relationship on file, separate label');
+    const best = pickBestAddress_(u.recs);
     return {
       names: n.text, count: n.count,
       addr1: best.addr1, addr2: best.addr2,
       city: best.city, state: best.state, zip: formatZip(best.zip),
-      note: notes.join('; '), color, fixes: fixesByGroup[g.idx] || [],
-      rows: g.recs.map(r => r.row).join(', '),
+      note: notes.join('; '), color, fixes: fixesByUnit[u.idx] || [],
+      rows: u.recs.map(r => r.row).join(', '),
     };
   });
 
-  return { labels, review, skipped };
+  return { labels, review, skipped, relSplit };
 }
 
 const SUFFIX = {
@@ -736,4 +901,4 @@ function writeSheet_(ss, name, header, rows) {
 }
 
 // Node test hook (ignored by Apps Script)
-if (typeof module !== 'undefined') module.exports = { fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
+if (typeof module !== 'undefined') module.exports = { identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };

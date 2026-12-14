@@ -11,6 +11,11 @@ AgencyBloc report → 1 label row per household, names combined, filtered by age
 ## Each run
 1. **Label Tools > Build Labels**.
 2. Drag & drop report (.csv/.xlsx/.xls) or click to choose. Or "Use data already in Raw tab".
+2b. Modal asks: **upload Relationship report?** (drop file / Skip / use existing "Relationships" tab).
+   - Used → same address shares a label ONLY if people are connected by a relationship (chains: A–B, B–C → one label). Unrelated people at same address → separate labels, Note "no relationship on file".
+   - People matched by Individual ID → name + DOB → name + phone (Cellular/Home/Business).
+   - "Leave deceased people off labels" (default on): anyone with a Deceased Date → Review tab, not labeled.
+   - Skipped → everyone at same address shares a label (old behavior).
 3. Age (needs Date of Birth column): Under / Equal to / Over [age], Between [age]–[age] (inclusive), Turning [65] within [N] months. Age as of today; rows w/o valid DOB excluded when age filter on.
    Filters: Agent Name, Coverage Type, Policy Status, Type, Status (checkbox lists w/ counts; AND across filters, OR within). Live row count.
 4. **Build Labels** → Labels + Review tabs written.
