@@ -44,6 +44,9 @@ const CONFIG = {
     STATE:  ['State'],
     DOB:    ['Date of Birth', 'DOB', 'Birth Date', 'Birthdate'],
   },
+  // Deceased: NEVER labeled. Policy-report columns checked for a "Deceased" value (plus Relationship report Deceased Date).
+  DECEASED_STATUS_COLS: ['Status', 'Policy Status', 'Policy Holder Status', 'Type'],
+  DECEASED_RE: /\b(deceased|died)\b/i,
   // Policy-report phone columns (ALL found ones are used for matching to the Relationship report).
   PHONES: ['Cell Phone', 'Home Phone', 'Business Phone', 'Phone', 'Phone Number', 'Mobile Phone',
            'Cellular Phone Number', 'Home Phone Number', 'Business Phone Number'],
@@ -182,7 +185,7 @@ function getFilterData() {
 }
 
 /** sel = {"Agent Name": ["Jane Doe", ...], ...}; a filter left out = no filter. */
-/** opts = {useRel: bool, excludeDeceased: bool} */
+/** opts = {useRel: bool}. Deceased people are always excluded. */
 function buildLabelsFiltered(sel, age, opts) {
   opts = opts || {};
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -195,28 +198,28 @@ function buildLabelsFiltered(sel, age, opts) {
   const normH = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const phoneCols = uniq_(CONFIG.PHONES.map(a => String(header.map(normH).indexOf(normH(a))))).map(Number).filter(i => i >= 0);
 
+  const decCols = uniq_(CONFIG.DECEASED_STATUS_COLS.map(a => String(header.map(normH).indexOf(normH(a))))).map(Number).filter(i => i >= 0);
+
   const records = kept.map(x => ({
     row: x.i + 2, id: get(x.r, 'ID'), policyId: get(x.r, 'POLICY'),
     first: get(x.r, 'FIRST'), middle: get(x.r, 'MIDDLE'), last: get(x.r, 'LAST'), full: get(x.r, 'FULL'),
     addr1: get(x.r, 'ADDR1'), addr2: get(x.r, 'ADDR2'),
     zip: get(x.r, 'ZIP'), city: get(x.r, 'CITY'), state: get(x.r, 'STATE'),
     dob: get(x.r, 'DOB'), phones: phoneCols.map(i => clean_(x.r[i])),
+    _statusDeceased: decCols.some(i => CONFIG.DECEASED_RE.test(String(x.r[i] || ''))),
   })).map(r => toPerson(r, CONFIG))
     .filter(r => r.name || r.addr1 || r.addr2);
 
-  let rel = null, deceased = [];
-  let input = records;
+  let rel = null;
   if (opts.useRel) {
     rel = buildRelGraph(readRel_(), CONFIG);
-    const a = applyRelationships(records, rel);
-    if (opts.excludeDeceased) {
-      deceased = records.filter(r => r._deceased);
-      input = records.filter(r => !r._deceased);
-    }
-    rel.matched = a.matched;
+    rel.matched = applyRelationships(records, rel).matched;
   }
+  // Deceased → never labeled (all rows of that person, even if only one row says so).
+  const dec = splitDeceased(records);
+  const deceased = dec.deceased, input = dec.alive;
   const result = groupHouseholds(input, CONFIG, { useRel: !!rel });
-  deceased.forEach(r => result.review.push(['Deceased (Relationship report) — not labeled', r.name, r.addr1, r.addr2, r.city, r.state, r.zip, String(r.row)]));
+  deceased.forEach(r => result.review.push(['Deceased (' + r._decWhy + ') — never labeled', r.name, r.addr1, r.addr2, r.city, r.state, r.zip, String(r.row)]));
   const labelsGid = (ss.getSheetByName(CONFIG.OUTPUT_SHEET) || ss.insertSheet(CONFIG.OUTPUT_SHEET)).getSheetId();
   const fx = writeFixes_(ss, result.labels, labelsGid);
   writeLabels_(ss, result.labels, fx);
@@ -474,6 +477,21 @@ function applyRelationships(records, g) {
     r._deceased = kn.some(k => g.deceased.has(k));
   });
   return { matched };
+}
+
+/** Records → {alive, deceased}. Deceased if Relationship report Deceased Date (r._deceased) or a status column says so. */
+function splitDeceased(records) {
+  const dead = {};
+  records.forEach(r => {
+    const why = r._deceased ? 'Relationship report Deceased Date' : r._statusDeceased ? 'Status column' : '';
+    if (why) dead[personKey_(r)] = dead[personKey_(r)] || why;
+  });
+  const alive = [], deceased = [];
+  records.forEach(r => {
+    const why = dead[personKey_(r)];
+    if (why) { r._decWhy = why; deceased.push(r); } else alive.push(r);
+  });
+  return { alive, deceased };
 }
 
 // ===== AGE (keep in sync with Dialog.html) =====
@@ -924,4 +942,4 @@ function writeSheet_(ss, name, header, rows) {
 }
 
 // Node test hook (ignored by Apps Script)
-if (typeof module !== 'undefined') module.exports = { identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
+if (typeof module !== 'undefined') module.exports = { splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };

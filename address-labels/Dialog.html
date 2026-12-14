@@ -79,7 +79,6 @@
   <div id="missing" class="muted"></div>
   <div id="relBar">
     <span id="relText"></span>
-    <label id="decWrap" class="hide"><input type="checkbox" id="excludeDec" checked> Leave deceased people off labels</label>
     <a onclick="go('stepRel')">change</a>
   </div>
   <div id="ageBox">
@@ -242,7 +241,9 @@ function relUi() {
     ? '<b>Relationship report: used</b> (' + REL.info.rows + ' rows, ' + REL.info.links + ' relationships' +
       (REL.info.deceased ? ', ' + REL.info.deceased + ' deceased' : '') + ') — same address shares a label only if related.'
     : '<b>Relationship report: not used</b> — everyone at the same address shares a label.';
-  $('decWrap').classList.toggle('hide', !REL.use);
+  $('relText').innerHTML += '<br><span class="muted">Deceased people are never labeled' + (REL.use
+    ? ' (Deceased Date in Relationship report, or Status = Deceased).'
+    : ' — but without the Relationship report only a Status column saying "Deceased" can catch them.') + '</span>';
 }
 
 // ---- Step 2: filters ----
@@ -308,7 +309,7 @@ $('build').onclick = function () {
   });
   $('build').disabled = true;
   busy('Building labels…');
-  google.script.run.withSuccessHandler(showResult).withFailureHandler(function (e) { $('build').disabled = false; fail(e); }).buildLabelsFiltered(sel, ageSpec(), { useRel: REL.use, excludeDeceased: REL.use && $('excludeDec').checked });
+  google.script.run.withSuccessHandler(showResult).withFailureHandler(function (e) { $('build').disabled = false; fail(e); }).buildLabelsFiltered(sel, ageSpec(), { useRel: REL.use });
 };
 
 // ---- Step 3: result ----
@@ -320,7 +321,7 @@ function showResult(r) {
     '<tr><td>Rows merged into a household</td><td>' + r.merged + '</td></tr>' +
     (r.rel ? '<tr><td>Same address, no relationship → separate labels</td><td>' + r.rel.split + '</td></tr>' +
       '<tr><td>Rows matched to the Relationship report</td><td>' + r.rel.matched + ' of ' + r.inputRows + '</td></tr>' : '') +
-    (r.deceased ? '<tr><td>Deceased — left off labels (see Review)</td><td>' + r.deceased + '</td></tr>' : '') +
+    '<tr><td>Deceased — never labeled (see Review)</td><td>' + r.deceased + '</td></tr>' +
     '<tr><td>Skipped (no address)</td><td>' + r.skipped + '</td></tr>' +
     '<tr><td>Labels flagged (see Note column)</td><td>' + r.flagged + '</td></tr>' +
     '<tr><td>Review tab items</td><td>' + r.review + '</td></tr>' +
