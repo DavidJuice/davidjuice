@@ -32,6 +32,11 @@
   .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid #dadce0; border-top-color: #1a73e8; border-radius: 50%; animation: s 1s linear infinite; vertical-align: middle; margin-right: 6px; }
   @keyframes s { to { transform: rotate(360deg); } }
   table.sum td { padding: 2px 10px 2px 0; }
+  #ageBox { border: 1px solid #dadce0; border-radius: 6px; padding: 8px; margin-bottom: 10px; }
+  #ageBox .line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  #ageBox select, #ageBox input { font-size: 13px; padding: 3px 4px; }
+  #ageBox input[type=number] { width: 60px; }
+  .hide { display: none !important; }
 </style>
 </head>
 <body>
@@ -54,6 +59,23 @@
 <div id="step2" class="step">
   <h3>2. Filter (leave all checked = no filter)</h3>
   <div id="missing" class="muted"></div>
+  <div id="ageBox">
+    <div class="line">
+      <b>Age (from DOB)</b>
+      <select id="ageMode" onchange="ageUi()">
+        <option value="">No age filter</option>
+        <option value="under">Under</option>
+        <option value="equal">Equal to</option>
+        <option value="over">Over</option>
+        <option value="between">Between</option>
+        <option value="turning">Turning [age] within [months]</option>
+      </select>
+      <span id="ageA" class="hide"><input type="number" id="a" min="0" max="120" value="65" oninput="recount()"></span>
+      <span id="ageB" class="hide">to <input type="number" id="b" min="0" max="120" value="70" oninput="recount()"> (inclusive)</span>
+      <span id="ageM" class="hide">within <input type="number" id="months" min="1" max="120" value="3" oninput="recount()"> months</span>
+    </div>
+    <div id="ageHint" class="muted" style="margin-top:4px"></div>
+  </div>
   <div id="filters" class="filters"></div>
   <div class="row">
     <button onclick="go(1)">← Back</button>
@@ -78,6 +100,51 @@
 <script>
 var DATA = null;      // {total, filters:[{label, values:[{v,n}]}], rowVals:[[...]], missing:[]}
 var SEL = [];         // per filter: Set of checked values
+var DOBS = [];        // per row: {y,m,d} or null
+
+// ---- Age (keep in sync with Code.gs: ageOn / ageMatches) ----
+function ageOn(dob, today) {
+  var a = today.getFullYear() - dob.y, tm = today.getMonth() + 1, td = today.getDate();
+  if (tm < dob.m || (tm === dob.m && td < dob.d)) a--;
+  return a;
+}
+function ageMatches(dob, age, today) {
+  if (!dob) return false;
+  var n = ageOn(dob, today), a = Number(age.a), b = Number(age.b);
+  switch (age.mode) {
+    case 'under': return n < a;
+    case 'equal': return n === a;
+    case 'over': return n > a;
+    case 'between': return n >= Math.min(a, b) && n <= Math.max(a, b);
+    case 'turning':
+      var bday = new Date(dob.y + a, dob.m - 1, dob.d);
+      var t0 = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+      var end = new Date(t0.getFullYear(), t0.getMonth() + Number(age.months), t0.getDate());
+      return bday > t0 && bday <= end;
+    default: return true;
+  }
+}
+function ageSpec() {
+  var mode = $('ageMode').value;
+  if (!mode) return null;
+  return { mode: mode, a: $('a').value, b: $('b').value, months: $('months').value };
+}
+function ageValid(s) {
+  if (!s) return true;
+  var ok = function (v, lo, hi) { return v !== '' && !isNaN(v) && +v >= lo && +v <= hi && Math.floor(+v) === +v; };
+  if (!ok(s.a, 0, 120)) return false;
+  if (s.mode === 'between' && !ok(s.b, 0, 120)) return false;
+  if (s.mode === 'turning' && !ok(s.months, 1, 120)) return false;
+  return true;
+}
+function ageUi() {
+  var m = $('ageMode').value;
+  $('ageA').classList.toggle('hide', !m);
+  $('ageB').classList.toggle('hide', m !== 'between');
+  $('ageM').classList.toggle('hide', m !== 'turning');
+  if (m === 'turning' && !$('a').value) $('a').value = 65;
+  if (DATA) recount();
+}
 
 function $(id) { return document.getElementById(id); }
 function go(n) { ['step1','step2','step3'].forEach(function (s, i) { $(s).classList.toggle('active', i + 1 === n); }); if (n !== 3) msg(''); }
@@ -100,8 +167,13 @@ function readFile(f) {
   var fr = new FileReader();
   fr.onload = function (e) {
     try {
-      var wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array', raw: false, cellDates: false });
+      var wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array', raw: false, cellDates: false, cellNF: true });
       var ws = wb.Sheets[wb.SheetNames[0]];
+      // Dates → m/d/yyyy (Excel default shows 2-digit years, which makes DOB century ambiguous)
+      Object.keys(ws).forEach(function (k) {
+        var c = ws[k];
+        if (k[0] !== '!' && c && c.t === 'n' && c.z && XLSX.SSF.is_date(c.z)) c.w = XLSX.SSF.format('m/d/yyyy', c.v);
+      });
       // raw:false → text as displayed (keeps IDs/ZIPs as text)
       var rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '', blankrows: false });
       if (!rows.length) return fail('No rows found in file.');
@@ -123,7 +195,12 @@ function showFilters(d) {
   DATA = d;
   SEL = d.filters.map(function (f) { return new Set(f.values.map(function (x) { return x.v; })); });
   $('total').textContent = d.total;
-  $('missing').textContent = d.missing.length ? 'Not in this report (filter hidden): ' + d.missing.join(', ') : '';
+  var miss = d.missing.slice(); if (!d.hasDob) miss.push('Date of Birth (age filter)');
+  $('missing').textContent = miss.length ? 'Not in this report (filter hidden): ' + miss.join(', ') : '';
+  $('ageBox').classList.toggle('hide', !d.hasDob);
+  if (!d.hasDob) $('ageMode').value = '';
+  DOBS = (d.dobs || []).map(function (s) { if (!s) return null; var p = s.split('-'); return { y: +p[0], m: +p[1], d: +p[2] }; });
+  ageUi();
   $('filters').innerHTML = d.filters.map(function (f, fi) {
     return '<div class="filter"><div class="head"><span>' + esc(f.label) + '</span><span>' +
       '<a onclick="setAll(' + fi + ',true)">All</a><a onclick="setAll(' + fi + ',false)">None</a></span></div>' +
@@ -148,9 +225,24 @@ function search(fi, q) {
   Array.prototype.forEach.call($('opts' + fi).querySelectorAll('label'), function (l) { l.style.display = l.getAttribute('data-v').indexOf(q) >= 0 ? '' : 'none'; });
 }
 function recount() {
-  var n = DATA.rowVals.filter(function (r) { return r.every(function (v, i) { return SEL[i].has(v); }); }).length;
+  var age = ageSpec(), valid = ageValid(age), today = new Date(), noDob = 0;
+  var n = 0;
+  DATA.rowVals.forEach(function (r, k) {
+    if (!r.every(function (v, i) { return SEL[i].has(v); })) return;
+    if (age) { if (!DOBS[k]) { noDob++; return; } if (!valid || !ageMatches(DOBS[k], age, today)) return; }
+    n++;
+  });
+  var hint = '';
+  if (age && !valid) hint = '<span class="err">Enter whole numbers (age 0–120, months 1–120).</span>';
+  else if (age) {
+    var txt = { under: 'age &lt; ' + age.a, equal: 'age = ' + age.a, over: 'age &gt; ' + age.a,
+      between: 'age ' + Math.min(age.a, age.b) + '–' + Math.max(age.a, age.b) + ' (inclusive)',
+      turning: 'turns ' + age.a + ' between tomorrow and ' + age.months + ' month(s) from today' }[age.mode];
+    hint = 'Age as of today: ' + txt + '.' + (noDob ? ' ' + noDob + ' row(s) with no/invalid DOB excluded.' : '');
+  }
+  $('ageHint').innerHTML = hint;
   $('count').textContent = n;
-  $('build').disabled = n === 0;
+  $('build').disabled = n === 0 || !valid;
 }
 
 $('build').onclick = function () {
@@ -160,7 +252,7 @@ $('build').onclick = function () {
   });
   $('build').disabled = true;
   busy('Building labels…');
-  google.script.run.withSuccessHandler(showResult).withFailureHandler(function (e) { $('build').disabled = false; fail(e); }).buildLabelsFiltered(sel);
+  google.script.run.withSuccessHandler(showResult).withFailureHandler(function (e) { $('build').disabled = false; fail(e); }).buildLabelsFiltered(sel, ageSpec());
 };
 
 // ---- Step 3: result ----
@@ -172,7 +264,8 @@ function showResult(r) {
     '<tr><td>Rows merged into a household</td><td>' + r.merged + '</td></tr>' +
     '<tr><td>Skipped (no address)</td><td>' + r.skipped + '</td></tr>' +
     '<tr><td>Labels flagged (see Note column)</td><td>' + r.flagged + '</td></tr>' +
-    '<tr><td>Review tab items</td><td>' + r.review + '</td></tr></table>' +
+    '<tr><td>Review tab items</td><td>' + r.review + '</td></tr>' +
+    '<tr><td>People with an address to fix (Address Fixes tab)</td><td><b>' + r.fixes + '</b></td></tr></table>' +
     (r.noIdColumn ? '<p class="err">No "Individual ID" column found — Person link columns were not added.</p>' : '') +
     '<p class="muted">Columns used: ' + esc(r.columns) + '</p>';
   msg('Labels written to the "Labels" tab.', 'ok');

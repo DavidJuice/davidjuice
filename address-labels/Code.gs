@@ -27,6 +27,7 @@ const CONFIG = {
   SOURCE_SHEET: 'Raw',
   OUTPUT_SHEET: 'Labels',
   REVIEW_SHEET: 'Review',
+  FIXES_SHEET: 'Address Fixes',
   // Header aliases (matched case/space/punctuation-insensitive, first match wins).
   HEADERS: {
     ID:     ['Individual ID', 'Individual Id', 'IndividualID'],
@@ -39,6 +40,7 @@ const CONFIG = {
     ZIP:    ['Zip Code', 'Zip', 'Postal Code'],
     CITY:   ['City'],
     STATE:  ['State'],
+    DOB:    ['Date of Birth', 'DOB', 'Birth Date', 'Birthdate'],
   },
   // Filters shown in the dialog (exact header names; missing ones are hidden).
   FILTERS: ['Agent Name', 'Coverage Type', 'Policy Status', 'Type', 'Status'],
@@ -48,6 +50,7 @@ const CONFIG = {
   MAX_PEOPLE: 5,              // more than this → highlight + note
   HIGHLIGHT_MAX: '#ffd966',   // yellow: > MAX_PEOPLE
   HIGHLIGHT_OTHER: '#fce5cd', // light orange: fuzzy match / city mismatch
+  FIX_FONT: '#c5221f',        // red text: Person cells whose AgencyBloc address needs fixing
   FUZZY_MAX_EDITS: 2,         // street-name typo tolerance; 0 = disable fuzzy
   FUZZY_MIN_LENGTH: 5,        // don't fuzzy-match short street names (e.g. "OAK" vs "ASH")
 };
@@ -95,8 +98,11 @@ function getFilterData() {
     body.forEach(r => { const v = clean_(r[f.idx]) || BLANK; counts[v] = (counts[v] || 0) + 1; });
     return { label: f.label, values: Object.keys(counts).sort().map(v => ({ v, n: counts[v] })) };
   });
+  const cols = resolveColumns(header, CONFIG);
   return {
     total: body.length,
+    hasDob: cols.DOB != null,
+    dobs: cols.DOB == null ? [] : body.map(r => { const d = parseDate(r[cols.DOB]); return d ? d.y + '-' + d.m + '-' + d.d : ''; }),
     filters,
     missing: CONFIG.FILTERS.filter(l => !fcols.some(f => f.label === l)),
     rowVals: body.map(r => fcols.map(f => clean_(r[f.idx]) || BLANK)),
@@ -104,12 +110,13 @@ function getFilterData() {
 }
 
 /** sel = {"Agent Name": ["Jane Doe", ...], ...}; a filter left out = no filter. */
-function buildLabelsFiltered(sel) {
+function buildLabelsFiltered(sel, age) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const all = readRaw_();
   const header = all[0];
   const cols = resolveColumns(header, CONFIG);
-  const kept = filterRows(all.slice(1), header, sel || {}, CONFIG);
+  if (age && age.mode && cols.DOB == null) throw new Error('Age filter needs a "Date of Birth" / "DOB" column.');
+  const kept = filterRows(all.slice(1), header, sel || {}, CONFIG, age, new Date());
   const get = (r, k) => cols[k] == null ? '' : clean_(r[cols[k]]);
 
   const records = kept.map(x => ({
@@ -122,6 +129,7 @@ function buildLabelsFiltered(sel) {
 
   const result = groupHouseholds(records, CONFIG);
   writeLabels_(ss, result.labels, cols.ID != null);
+  const fixRows = writeFixes_(ss, result.labels);
   writeSheet_(ss, CONFIG.REVIEW_SHEET,
     ['Issue', 'Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Raw Row'],
     result.review);
@@ -134,6 +142,7 @@ function buildLabelsFiltered(sel) {
     skipped: result.skipped,
     flagged: result.labels.filter(h => h.note).length,
     review: result.review.length,
+    fixes: fixRows,
     noIdColumn: cols.ID == null,
     columns: Object.keys(cols).map(k => k + '=' + (cols[k] == null ? '—' : colLetter_(cols[k]))).join(', '),
   };
@@ -153,7 +162,7 @@ function writeLabels_(ss, labels, withLinks) {
   const nLinks = withLinks ? Math.max(0, ...labels.map(h => h.people.length)) : 0;
   const header = base.concat(Array.from({ length: nLinks }, (_, i) => 'Person ' + (i + 1)));
   const rows = labels.map(h => {
-    const r = [h.names, h.addr1, h.addr2, h.city, h.state, h.zip, h.note];
+    const r = [h.names, h.addr1, h.addr2, h.city, h.state, h.zip, noteText_(h).text];
     for (let i = 0; i < nLinks; i++) r.push(h.people[i] ? h.people[i].name : '');
     return r;
   });
@@ -173,10 +182,61 @@ function writeLabels_(ss, labels, withLinks) {
     });
     sh.getRange(2, base.length + 1, labels.length, nLinks).setRichTextValues(rich);
   }
+  // Note: fix names hyperlinked to AgencyBloc
+  const noteRich = labels.map(h => {
+    const nt = noteText_(h);
+    const b = SpreadsheetApp.newRichTextValue().setText(nt.text);
+    nt.links.forEach(l => b.setLinkUrl(l.start, l.end, l.url));
+    return [b.build()];
+  });
+  sh.getRange(2, 7, labels.length, 1).setRichTextValues(noteRich);
+
   labels.forEach((h, i) => {
     if (h.color) sh.getRange(i + 2, 1, 1, header.length).setBackground(h.color);
+    if (nLinks && h.fixes.length) {
+      const bad = new Set(h.fixes.map(f => f.id || f.name));
+      h.people.forEach((p, j) => {
+        if (j < nLinks && bad.has(p.id || p.name)) sh.getRange(i + 2, base.length + 1 + j).setFontColor(CONFIG.FIX_FONT).setFontWeight('bold');
+      });
+    }
   });
   sh.autoResizeColumns(1, header.length);
+}
+
+/** Note text + link ranges: "Street spelling differs → Fix in AgencyBloc: Jane Kim, Min Ju". */
+function noteText_(h) {
+  let text = h.note || '';
+  const links = [];
+  if (h.fixes && h.fixes.length) {
+    text += (text ? ' → ' : '') + 'Fix in AgencyBloc: ';
+    h.fixes.forEach((f, i) => {
+      if (i) text += ', ';
+      if (f.url) links.push({ start: text.length, end: text.length + f.name.length, url: f.url });
+      text += f.name;
+    });
+  }
+  return { text, links };
+}
+
+/** One row per person whose AgencyBloc address differs from the label address. Returns count. */
+function writeFixes_(ss, labels) {
+  const header = ['Person (click to open AgencyBloc)', 'Issue', 'Their Address', 'Their Address 2', 'Their City', 'State', 'Zip',
+                  'Label Uses', 'Labels Row'];
+  const rows = [], urls = [];
+  labels.forEach((h, i) => h.fixes.forEach(f => {
+    rows.push([f.name, f.issue, f.addr1, f.addr2, f.city, f.state, f.zip,
+               [h.addr1, h.addr2].filter(Boolean).join(' ') + ', ' + h.city + ' ' + h.state + ' ' + h.zip, String(i + 2)]);
+    urls.push(f.url);
+  }));
+  const sh = writeSheet_(ss, CONFIG.FIXES_SHEET, header, rows);
+  if (rows.length) {
+    sh.getRange(2, 1, rows.length, 1).setRichTextValues(rows.map((r, k) => {
+      const b = SpreadsheetApp.newRichTextValue().setText(r[0]);
+      if (urls[k]) b.setLinkUrl(urls[k]);
+      return [b.build()];
+    }));
+  }
+  return rows.length;
 }
 
 // ===== CORE (pure; no Sheets calls — testable) =====
@@ -200,16 +260,68 @@ function filterColumns(header, cfg) {
 }
 
 /** Keep rows matching ALL filters (OR within a filter). Returns [{r, i}] (i = index in body). */
-function filterRows(body, header, sel, cfg) {
+function filterRows(body, header, sel, cfg, age, today) {
   const active = filterColumns(header, cfg)
     .filter(f => Array.isArray(sel[f.label]))
     .map(f => ({ idx: f.idx, set: new Set(sel[f.label]) }));
+  const dobCol = resolveColumns(header, cfg).DOB;
+  const useAge = age && age.mode && dobCol != null;
   const out = [];
   body.forEach((r, i) => {
     if (!r.some(v => String(v).trim())) return;
-    if (active.every(f => f.set.has(clean_(r[f.idx]) || BLANK))) out.push({ r, i });
+    if (!active.every(f => f.set.has(clean_(r[f.idx]) || BLANK))) return;
+    if (useAge && !ageMatches(parseDate(r[dobCol]), age, today || new Date())) return;
+    out.push({ r, i });
   });
   return out;
+}
+
+// ===== AGE (keep in sync with Dialog.html) =====
+
+/** "1/5/1960", "01-05-60", "1960-01-05" → {y, m, d} (m 1-12) or null. 2-digit year → 19xx/20xx (never future). */
+function parseDate(v) {
+  const s = String(v == null ? '' : v).trim();
+  let y, m, d, k;
+  if ((k = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/))) { y = +k[1]; m = +k[2]; d = +k[3]; }
+  else if ((k = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2}|\d{4})(\D|$)/))) {
+    m = +k[1]; d = +k[2]; y = +k[3];
+    if (k[3].length === 2) { const cy = new Date().getFullYear() % 100; y += y > cy ? 1900 : 2000; }
+  } else return null;
+  if (m < 1 || m > 12 || d < 1 || d > 31 || y < 1900) return null;
+  return { y, m, d };
+}
+
+/** Whole years old on `today`. */
+function ageOn(dob, today) {
+  let a = today.getFullYear() - dob.y;
+  const tm = today.getMonth() + 1, td = today.getDate();
+  if (tm < dob.m || (tm === dob.m && td < dob.d)) a--;
+  return a;
+}
+
+/**
+ * age = {mode, a, b, months}
+ *  under: age < a · equal: age = a · over: age > a · between: a ≤ age ≤ b (inclusive)
+ *  turning: turns `a` (e.g. 65) after today and within `months` months from today
+ * No/invalid DOB → excluded whenever an age filter is on.
+ */
+function ageMatches(dob, age, today) {
+  if (!dob) return false;
+  const n = ageOn(dob, today);
+  const a = Number(age.a), b = Number(age.b);
+  switch (age.mode) {
+    case 'under':   return n < a;
+    case 'equal':   return n === a;
+    case 'over':    return n > a;
+    case 'between': return n >= Math.min(a, b) && n <= Math.max(a, b);
+    case 'turning': {
+      const bday = new Date(dob.y + a, dob.m - 1, dob.d);                   // a-th birthday (Feb 29 → Mar 1)
+      const t0 = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+      const end = new Date(t0.getFullYear(), t0.getMonth() + Number(age.months), t0.getDate());
+      return bday > t0 && bday <= end;
+    }
+    default: return true;
+  }
 }
 
 /** Header row → {FIRST: idx, ...}. Header match wins; else FALLBACK letter; else null. */
@@ -281,9 +393,38 @@ function peopleLinks(recs, cfg) {
     const k = r.id ? 'ID:' + r.id : 'N:' + r.name.toUpperCase();
     if (seen[k]) return;
     seen[k] = true;
-    out.push({ name: r.name || ('ID ' + r.id), url: r.id ? cfg.LINK_TEMPLATE.replace('{id}', encodeURIComponent(r.id)) : '' });
+    out.push({ id: r.id, name: r.name || ('ID ' + r.id), url: r.id ? cfg.LINK_TEMPLATE.replace('{id}', encodeURIComponent(r.id)) : '' });
   });
   return out;
+}
+
+/**
+ * Group a household's rows by address variant (street + city), counting unique people.
+ * Majority variant = label address; people on other variants = need fixing in AgencyBloc.
+ */
+function addressVariants(recs) {
+  const vars = [];
+  const byV = {};
+  recs.forEach(r => {
+    const k = r._street + '|' + r._city;
+    if (!byV[k]) { byV[k] = { street: r._street, city: r._city, recs: [], people: {} }; vars.push(byV[k]); }
+    byV[k].recs.push(r);
+    byV[k].people[r.id ? 'ID:' + r.id : 'N:' + r.name.toUpperCase()] = r;
+  });
+  const size = v => Object.keys(v.people).length;
+  const sorted = vars.slice().sort((a, b) => size(b) - size(a));  // stable: ties keep first-seen order
+  const majority = sorted[0];
+  const tie = sorted.length > 1 && size(sorted[1]) === size(majority);
+  const majPeople = majority.people;
+  const minority = [];
+  const seen = {};
+  // Tie: can't tell which spelling is right → list everyone so all can be checked.
+  (tie ? sorted : sorted.slice(1)).forEach(v => Object.keys(v.people).forEach(pk => {
+    if ((!tie && majPeople[pk]) || seen[pk]) return;   // same person also has majority address on another row
+    seen[pk] = true;
+    minority.push({ rec: v.people[pk] });
+  }));
+  return { majority, minority, tie };
 }
 
 function listJoin(a) {
@@ -325,12 +466,13 @@ function groupHouseholds(records, cfg) {
     } else {
       byKey[p.key] = g;
     }
+    rec._street = p.street;
+    rec._city = rec.city.toUpperCase().replace(/[^A-Z0-9]/g, '');
     g.recs.push(rec);
     if (!rec.name) review.push(['Missing name', '', rec.addr1, rec.addr2, rec.city, rec.state, rec.zip, String(rec.row)]);
   });
 
   const labels = groups.map(g => {
-    const best = pickBestAddress_(g.recs);
     const n = formatNames(g.recs);
     const notes = [];
     let color = '';
@@ -338,15 +480,33 @@ function groupHouseholds(records, cfg) {
       notes.push(n.count + ' people at this address (>' + cfg.MAX_PEOPLE + ')');
       color = cfg.HIGHLIGHT_MAX;
     }
-    if (g.fuzzy) notes.push('Street spelling differs across rows — verify merge');
-    const cities = uniq_(g.recs.map(r => r.city.toUpperCase()).filter(Boolean));
-    if (cities.length > 1) notes.push('City differs: ' + cities.join(' / '));
+    const cities = uniq_(g.recs.map(r => r._city).filter(Boolean));
+    const mismatch = g.fuzzy || cities.length > 1;
+    let best, fixes = [];
+    if (mismatch) {
+      const v = addressVariants(g.recs);
+      best = pickBestAddress_(v.majority.recs);
+      fixes = v.minority.map(x => ({
+        name: x.rec.name || ('ID ' + x.rec.id),
+        url: x.rec.id ? cfg.LINK_TEMPLATE.replace('{id}', encodeURIComponent(x.rec.id)) : '',
+        id: x.rec.id,
+        issue: v.tie ? 'Household addresses disagree (tie) — confirm which is correct'
+          : [x.rec._street !== v.majority.street ? 'Street spelling' : '', x.rec._city !== v.majority.city ? 'City' : '']
+              .filter(Boolean).join(' + ') + ' differs',
+        addr1: x.rec.addr1, addr2: x.rec.addr2, city: x.rec.city, state: x.rec.state, zip: formatZip(x.rec.zip),
+      }));
+      if (g.fuzzy) notes.push('Street spelling differs');
+      if (cities.length > 1) notes.push('City differs');
+      if (v.tie) notes.push('tie — check all linked people');
+    } else {
+      best = pickBestAddress_(g.recs);
+    }
     if (notes.length && !color) color = cfg.HIGHLIGHT_OTHER;
     return {
       names: n.text, count: n.count,
       addr1: best.addr1, addr2: best.addr2,
       city: best.city, state: best.state, zip: formatZip(best.zip),
-      note: notes.join('; '), color,
+      note: notes.join('; '), color, fixes,
       rows: g.recs.map(r => r.row).join(', '),
       people: peopleLinks(g.recs, cfg),
     };
@@ -489,4 +649,4 @@ function writeSheet_(ss, name, header, rows) {
 }
 
 // Node test hook (ignored by Apps Script)
-if (typeof module !== 'undefined') module.exports = { findHeaderRow, filterColumns, filterRows, peopleLinks, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
+if (typeof module !== 'undefined') module.exports = { parseDate, ageOn, ageMatches, addressVariants, noteText_, findHeaderRow, filterColumns, filterRows, peopleLinks, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
