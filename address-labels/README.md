@@ -33,7 +33,7 @@ Agent Name · Full Name · Address · Address 2 · City · State · Zip Code · 
 **Label Tools > Print Labels (Avery 5160)**, or "Print labels" button after Build. Reads the current Labels tab (edit/delete rows there first if needed).
 - Which: All · By agent (tick agents; optional separate Doc per agent) · Only rows ticked in **Print?** column (pick individual addresses).
 - Multi-agent label → counted under the first agent listed.
-- Layout: text position Bottom (default) / Middle / Top · Start at label # (partial sheet, first Doc only) · font 7–12 (default 10).
+- Layout: text position Bottom (default) / Middle / Top · Start at label # (partial sheet, first Doc only) · Arial, font 7–12 (default 10), Bold (default on) — matches Word setup (Arial 10 bold, cell vertical alignment Bottom).
 - Label text: Name / Address (+ Address 2 same line, own line if long) / City, ST ZIP. State names → 2-letter.
 - Output: Google Doc in the spreadsheet's Drive folder; links shown in the dialog AND logged in **Printed Labels** tab (newest on top: date, Doc link, labels, sheets, which, agents, settings).
 - Show label outlines (optional): gray borders around labels. They PRINT (Docs has no non-printing gridlines) → use only for a plain-paper alignment test. First use asks for Docs + Drive permission.

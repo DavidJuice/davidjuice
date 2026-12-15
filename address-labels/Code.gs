@@ -376,7 +376,7 @@ function getPrintOptions() {
 
 /**
  * opts = {mode: 'all'|'agent'|'checked', agents: [..], perAgentDoc: bool, align: 'BOTTOM'|'CENTER'|'TOP',
- *         startAt: 1-30, fontSize: 8-12}
+ *         startAt: 1-30, fontSize: 7-12, bold: bool (default true), outline: bool}
  * Returns [{title, url, count}].
  */
 function printLabels(opts) {
@@ -400,15 +400,15 @@ function printLabels(opts) {
                                               : opts.mode === 'checked' ? 'selected' : 'all') + ' – ' + stamp, items: pick });
   }
   const folder = (() => { try { return DriveApp.getFileById(SpreadsheetApp.getActiveSpreadsheet().getId()).getParents().next(); } catch (e) { return null; } })();
-  const align = opts.align || 'BOTTOM', outline = !!opts.outline;
+  const align = opts.align || 'BOTTOM', outline = !!opts.outline, bold = opts.bold !== false;   // default Arial 10 bold
   const out = batches.map((b, i) => {   // "Start at #" (partial sheet) applies to the first Doc only
     const st = i === 0 ? start : 1;
-    const doc = buildAveryDoc_(b.title, b.items.map(labelLines), { start: st, font, align, outline });
+    const doc = buildAveryDoc_(b.title, b.items.map(labelLines), { start: st, font, align, outline, bold });
     if (folder) { try { DriveApp.getFileById(doc.id).moveTo(folder); } catch (e) { /* keep in My Drive */ } }
     const agents = uniq_(b.items.map(primary)).join(', ');
     return { title: b.title, url: doc.url, count: b.items.length, agents, start: st };
   });
-  writePrintLog_(out, { mode: opts.mode, align, font, outline });
+  writePrintLog_(out, { mode: opts.mode, align, font: font + (bold ? ' bold' : ''), outline });
   return out;
 }
 
@@ -463,7 +463,7 @@ function buildAveryDoc_(title, labels, o) {
         if (p.getType() !== DocumentApp.ElementType.PARAGRAPH) continue;
         const para = p.asParagraph();
         para.setSpacingBefore(0).setSpacingAfter(0).setLineSpacing(1);
-        if (para.getText()) para.editAsText().setFontFamily('Arial').setFontSize(o.font);
+        if (para.getText()) para.editAsText().setFontFamily('Arial').setFontSize(o.font).setBold(!!o.bold);
         else para.setAttributes(tinyAttrs_());
       }
     }
