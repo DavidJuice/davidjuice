@@ -148,6 +148,8 @@
       <label>Start at label # <input type="number" id="pStart" min="1" max="30" value="1" style="width:55px" oninput="pUi()"></label>
       <label>Font size <input type="number" id="pFont" min="7" max="12" value="10" style="width:50px"></label>
     </div>
+    <div style="margin-top:6px"><label><input type="checkbox" id="pOutline"> Show label outlines</label>
+      <span class="muted">— outlines PRINT too (Google Docs has no hidden gridlines). Use for a plain-paper test print, then re-create without.</span></div>
     <div class="muted" style="margin-top:4px">Start at # = skip used labels on a partial sheet (1 = top-left, numbered left→right, top→bottom; first Doc only). Print at 100% / "Actual size".</div>
   </div>
   <div class="row">
@@ -406,14 +408,14 @@ function pUi() {
 }
 function doPrint() {
   var opts = { mode: pMode(), agents: pAgentsSel(), perAgentDoc: $('pPerDoc').checked,
-    align: $('pAlign').value, startAt: $('pStart').value, fontSize: $('pFont').value };
+    align: $('pAlign').value, startAt: $('pStart').value, fontSize: $('pFont').value, outline: $('pOutline').checked };
   $('pGo').disabled = true; $('docs').innerHTML = '';
   busy('Creating Google Doc… (large lists can take a minute)');
   google.script.run.withSuccessHandler(function (docs) {
     $('pGo').disabled = false; msg('');
     $('docs').innerHTML = '<p class="ok">Created ' + docs.length + ' Doc(s):</p><ul>' + docs.map(function (d) {
       return '<li><a href="' + esc(d.url) + '" target="_blank">' + esc(d.title) + '</a> — ' + d.count + ' label(s)</li>';
-    }).join('') + '</ul><p class="muted">In Docs: File → Print → Scale 100% (Actual size), margins Default. Test on plain paper behind a 5160 sheet first.</p>';
+    }).join('') + '</ul><p class="muted">Links also saved in the "Printed Labels" tab. In Docs: File → Print → Scale 100% (Actual size), margins Default. Test on plain paper behind a 5160 sheet first.</p>';
   }).withFailureHandler(function (e) { $('pGo').disabled = false; fail(e); }).printLabels(opts);
 }
 if (MODE === 'print') { $('pBack').classList.add('hide'); go('stepPrint'); openPrint(); }

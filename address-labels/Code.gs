@@ -29,6 +29,7 @@ const CONFIG = {
   REVIEW_SHEET: 'Review',
   FIXES_SHEET: 'Address Fixes',
   REL_SHEET: 'Relationships',
+  PRINT_LOG_SHEET: 'Printed Labels',     // 1 row per generated Doc, newest on top
   // Header aliases (matched case/space/punctuation-insensitive, first match wins).
   HEADERS: {
     ID:     ['Individual ID', 'Individual Id', 'IndividualID'],
@@ -399,11 +400,38 @@ function printLabels(opts) {
                                               : opts.mode === 'checked' ? 'selected' : 'all') + ' – ' + stamp, items: pick });
   }
   const folder = (() => { try { return DriveApp.getFileById(SpreadsheetApp.getActiveSpreadsheet().getId()).getParents().next(); } catch (e) { return null; } })();
-  return batches.map((b, i) => {   // "Start at #" (partial sheet) applies to the first Doc only
-    const doc = buildAveryDoc_(b.title, b.items.map(labelLines), { start: i === 0 ? start : 1, font, align: opts.align || 'BOTTOM' });
+  const align = opts.align || 'BOTTOM', outline = !!opts.outline;
+  const out = batches.map((b, i) => {   // "Start at #" (partial sheet) applies to the first Doc only
+    const st = i === 0 ? start : 1;
+    const doc = buildAveryDoc_(b.title, b.items.map(labelLines), { start: st, font, align, outline });
     if (folder) { try { DriveApp.getFileById(doc.id).moveTo(folder); } catch (e) { /* keep in My Drive */ } }
-    return { title: b.title, url: doc.url, count: b.items.length };
+    const agents = uniq_(b.items.map(primary)).join(', ');
+    return { title: b.title, url: doc.url, count: b.items.length, agents, start: st };
   });
+  writePrintLog_(out, { mode: opts.mode, align, font, outline });
+  return out;
+}
+
+/** "Printed Labels" tab: one row per Doc, newest on top, Doc title links to the Doc. */
+function writePrintLog_(docs, o) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const head = ['Created', 'Google Doc (click to open)', 'Labels', 'Sheets', 'Which', 'Agent(s)', 'Text position', 'Start at #', 'Font', 'Outlines'];
+  let sh = ss.getSheetByName(CONFIG.PRINT_LOG_SHEET);
+  if (!sh) {
+    sh = ss.insertSheet(CONFIG.PRINT_LOG_SHEET);
+    sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#e8eaed');
+    sh.setFrozenRows(1);
+    sh.setColumnWidth(2, 340); sh.setColumnWidth(6, 220);
+  }
+  const which = { all: 'All', agent: 'By agent', checked: 'Ticked rows' }[o.mode] || o.mode;
+  const pos = { BOTTOM: 'Bottom', CENTER: 'Middle', TOP: 'Top' }[o.align] || o.align;
+  const now = new Date();
+  const rows = docs.map(d => [now, d.title, d.count, Math.ceil((d.count + d.start - 1) / 30), which, d.agents, pos, d.start, o.font, o.outline ? 'Yes' : 'No']);
+  sh.insertRowsAfter(1, rows.length);
+  sh.getRange(2, 1, rows.length, head.length).setValues(rows).setBackground(null).setFontWeight('normal');
+  sh.getRange(2, 1, rows.length, 1).setNumberFormat('yyyy-mm-dd hh:mm');
+  sh.getRange(2, 2, rows.length, 1).setRichTextValues(docs.map(d =>
+    [SpreadsheetApp.newRichTextValue().setText(d.title).setLinkUrl(d.url).build()]));
 }
 
 /** Avery 5160 Doc: one table (label | gap | label | gap | label), 72pt rows, no borders. */
@@ -417,7 +445,8 @@ function buildAveryDoc_(title, labels, o) {
       .setMarginLeft(A.MARGIN_SIDE).setMarginRight(A.MARGIN_SIDE);
   const grid = cells.map(r => [r[0], null, r[1], null, r[2]].map(x => x ? x.join('\n') : ''));
   const table = body.insertTable(0, grid);
-  table.setBorderWidth(0);
+  if (o.outline) table.setBorderWidth(0.5).setBorderColor('#9e9e9e');   // prints too (Docs has no non-printing gridlines)
+  else table.setBorderWidth(0);
   [A.LABEL_W, A.GAP_W, A.LABEL_W, A.GAP_W, A.LABEL_W].forEach((w, i) => table.setColumnWidth(i, w));
   const va = DocumentApp.VerticalAlignment[o.align] || DocumentApp.VerticalAlignment.BOTTOM;
   for (let r = 0; r < table.getNumRows(); r++) {
