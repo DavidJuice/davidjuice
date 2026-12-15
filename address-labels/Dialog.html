@@ -39,6 +39,12 @@
   #ageBox select, #ageBox input { font-size: 13px; padding: 3px 4px; }
   #ageBox input[type=number] { width: 60px; }
   .hide { display: none !important; }
+  .box { border: 1px solid #dadce0; border-radius: 6px; padding: 8px; margin-bottom: 10px; }
+  .box label { cursor: pointer; }
+  #pAgents { max-height: 220px; overflow: auto; margin: 6px 0 0 22px; }
+  #pAgents label { display: flex; gap: 5px; padding: 1px 0; }
+  #pAgents .n { color: #5f6368; margin-left: auto; padding-left: 6px; }
+  #docs a { color: #1a73e8; }
 </style>
 </head>
 <body>
@@ -113,8 +119,44 @@
   <div id="summary"></div>
   <div class="row">
     <button onclick="go('step2')">← Change filters</button>
+    <span style="flex:1"></span>
+    <button onclick="openPrint()">Print labels (Avery 5160) →</button>
     <button class="primary" onclick="google.script.host.close()">Close</button>
   </div>
+</div>
+
+<!-- PRINT: Avery 5160 Google Doc from the Labels tab -->
+<div id="stepPrint" class="step">
+  <h3>Print labels — Avery 5160 (30 per sheet)</h3>
+  <p class="muted" style="margin-top:0">Reads the current "Labels" tab. Creates a Google Doc in the same Drive folder as this spreadsheet.</p>
+  <div class="box">
+    <b>Which labels</b>
+    <div style="margin-top:4px"><label><input type="radio" name="pm" value="all" checked onchange="pUi()"> All labels (<span id="pTotal">0</span>)</label></div>
+    <div><label><input type="radio" name="pm" value="agent" onchange="pUi()"> By agent</label></div>
+    <div id="pAgentBox" class="hide">
+      <div style="margin:4px 0 0 22px"><a onclick="pAll(true)" style="color:#1a73e8;cursor:pointer">all</a> · <a onclick="pAll(false)" style="color:#1a73e8;cursor:pointer">none</a>
+        &nbsp; <label><input type="checkbox" id="pPerDoc" checked onchange="pUi()"> Separate Doc per agent</label></div>
+      <div id="pAgents"></div>
+      <div id="pMulti" class="muted" style="margin-left:22px"></div>
+    </div>
+    <div><label><input type="radio" name="pm" value="checked" onchange="pUi()"> Only rows ticked in the "Print?" column (<span id="pChecked">0</span>)</label></div>
+  </div>
+  <div class="box">
+    <b>Layout</b>
+    <div class="row" style="margin-top:4px;flex-wrap:wrap">
+      <label>Text position in label <select id="pAlign"><option value="BOTTOM" selected>Bottom</option><option value="CENTER">Middle</option><option value="TOP">Top</option></select></label>
+      <label>Start at label # <input type="number" id="pStart" min="1" max="30" value="1" style="width:55px" oninput="pUi()"></label>
+      <label>Font size <input type="number" id="pFont" min="7" max="12" value="10" style="width:50px"></label>
+    </div>
+    <div class="muted" style="margin-top:4px">Start at # = skip used labels on a partial sheet (1 = top-left, numbered left→right, top→bottom; first Doc only). Print at 100% / "Actual size".</div>
+  </div>
+  <div class="row">
+    <button id="pBack" onclick="go('step3')">← Back</button>
+    <span style="flex:1"></span>
+    <span id="pCount" class="muted"></span>
+    <button id="pGo" class="primary" onclick="doPrint()">Create Google Doc</button>
+  </div>
+  <div id="docs"></div>
 </div>
 
 <div id="msg"></div>
@@ -169,7 +211,7 @@ function ageUi() {
 }
 
 function $(id) { return document.getElementById(id); }
-function go(id) { ['step1', 'stepRel', 'step2', 'step3'].forEach(function (s) { $(s).classList.toggle('active', s === id); }); if (id !== 'step3') msg(''); }
+function go(id) { ['step1', 'stepRel', 'step2', 'step3', 'stepPrint'].forEach(function (s) { $(s).classList.toggle('active', s === id); }); if (id !== 'step3') msg(''); }
 function msg(t, cls) { $('msg').className = cls || ''; $('msg').innerHTML = t; }
 function busy(t) { msg('<span class="spin"></span>' + t); }
 function fail(e) { msg('Error: ' + (e && e.message ? e.message : e), 'err'); }
@@ -332,6 +374,49 @@ function showResult(r) {
   msg('Labels written to the "Labels" tab.', 'ok');
   go('step3');
 }
+
+// ---- Print (Avery 5160) ----
+var MODE = '<?= mode ?>';
+var POPT = null;
+function openPrint() {
+  busy('Reading Labels tab…');
+  google.script.run.withSuccessHandler(function (o) {
+    POPT = o; msg('');
+    $('pTotal').textContent = o.total; $('pChecked').textContent = o.checked;
+    $('pAgents').innerHTML = o.agents.map(function (a, i) {
+      return '<label><input type="checkbox" class="pa" data-i="' + i + '" checked onchange="pUi()"> ' + esc(a.v) + '<span class="n">' + a.n + '</span></label>';
+    }).join('');
+    $('pMulti').textContent = o.multiAgent ? o.multiAgent + ' label(s) list more than one agent — counted under the first agent listed.' : '';
+    $('docs').innerHTML = '';
+    go('stepPrint'); pUi();
+  }).withFailureHandler(fail).getPrintOptions();
+}
+function pMode() { return document.querySelector('input[name=pm]:checked').value; }
+function pAgentsSel() { return Array.from(document.querySelectorAll('.pa')).filter(function (c) { return c.checked; }).map(function (c) { return POPT.agents[+c.dataset.i].v; }); }
+function pAll(on) { document.querySelectorAll('.pa').forEach(function (c) { c.checked = on; }); pUi(); }
+function pUi() {
+  if (!POPT) return;
+  var m = pMode();
+  $('pAgentBox').classList.toggle('hide', m !== 'agent');
+  var n = m === 'all' ? POPT.total : m === 'checked' ? POPT.checked
+    : POPT.agents.reduce(function (s, a, i) { return s + (document.querySelector('.pa[data-i="' + i + '"]').checked ? a.n : 0); }, 0);
+  var sheets = Math.ceil((n + (+$('pStart').value || 1) - 1) / 30);
+  $('pCount').textContent = n + ' label(s)' + (n ? ' · ' + sheets + ' sheet(s)' + (m === 'agent' && $('pPerDoc').checked ? ' min.' : '') : '');
+  $('pGo').disabled = n === 0;
+}
+function doPrint() {
+  var opts = { mode: pMode(), agents: pAgentsSel(), perAgentDoc: $('pPerDoc').checked,
+    align: $('pAlign').value, startAt: $('pStart').value, fontSize: $('pFont').value };
+  $('pGo').disabled = true; $('docs').innerHTML = '';
+  busy('Creating Google Doc… (large lists can take a minute)');
+  google.script.run.withSuccessHandler(function (docs) {
+    $('pGo').disabled = false; msg('');
+    $('docs').innerHTML = '<p class="ok">Created ' + docs.length + ' Doc(s):</p><ul>' + docs.map(function (d) {
+      return '<li><a href="' + esc(d.url) + '" target="_blank">' + esc(d.title) + '</a> — ' + d.count + ' label(s)</li>';
+    }).join('') + '</ul><p class="muted">In Docs: File → Print → Scale 100% (Actual size), margins Default. Test on plain paper behind a 5160 sheet first.</p>';
+  }).withFailureHandler(function (e) { $('pGo').disabled = false; fail(e); }).printLabels(opts);
+}
+if (MODE === 'print') { $('pBack').classList.add('hide'); go('stepPrint'); openPrint(); }
 </script>
 </body>
 </html>

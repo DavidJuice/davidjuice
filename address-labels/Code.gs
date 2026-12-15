@@ -87,12 +87,16 @@ function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Label Tools')
     .addItem('Build Labels', 'showBuildDialog')
+    .addItem('Print Labels (Avery 5160)', 'showPrintDialog')
     .addToUi();
 }
 
-function showBuildDialog() {
-  const html = HtmlService.createHtmlOutputFromFile('Dialog').setWidth(760).setHeight(640);
-  SpreadsheetApp.getUi().showModalDialog(html, 'Build Address Labels');
+function showBuildDialog() { openDialog_('build', 'Build Address Labels'); }
+function showPrintDialog() { openDialog_('print', 'Print Labels (Avery 5160)'); }
+function openDialog_(mode, title) {
+  const t = HtmlService.createTemplateFromFile('Dialog');
+  t.mode = mode;
+  SpreadsheetApp.getUi().showModalDialog(t.evaluate().setWidth(760).setHeight(640), title);
 }
 
 // ===== DIALOG API (called from Dialog.html via google.script.run) =====
@@ -257,11 +261,12 @@ function readRaw_() {
 }
 
 function writeLabels_(ss, labels, fx) {
-  const header = ['Agent Name', 'Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Note'];
-  const NOTE_COL = 8;
-  const rows = labels.map((h, i) => [h.agent, h.names, h.addr1, h.addr2, h.city, h.state, h.zip, noteText_(h, fx, i).text]);
+  const header = ['Agent Name', 'Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Note', 'Print?'];
+  const NOTE_COL = 8, PRINT_COL = 9;
+  const rows = labels.map((h, i) => [h.agent, h.names, h.addr1, h.addr2, h.city, h.state, h.zip, noteText_(h, fx, i).text, false]);
   const sh = writeSheet_(ss, CONFIG.OUTPUT_SHEET, header, rows);
   if (!labels.length) return;
+  sh.getRange(2, PRINT_COL, labels.length, 1).setNumberFormat('General').insertCheckboxes().uncheck();
   // Note: fix names link to their row on the Address Fixes tab
   sh.getRange(2, NOTE_COL, labels.length, 1).setRichTextValues(labels.map((h, i) => {
     const nt = noteText_(h, fx, i);
@@ -325,7 +330,166 @@ function writeFixes_(ss, labels, labelsGid) {
   return out;
 }
 
+// ===== PRINT: Avery 5160 Google Doc =====
+
+const AVERY_5160 = {           // inches → points (72/in). Letter 8.5x11, 3 cols x 10 rows.
+  COLS: 3, ROWS: 10,
+  LABEL_W: 189, LABEL_H: 72,   // 2.625" x 1"
+  GAP_W: 9,                    // 0.125" between columns
+  MARGIN_TOP: 36, MARGIN_SIDE: 13.5,   // 0.5", 0.1875"
+  MARGIN_BOTTOM: 30,           // < 36 on purpose: 6pt slack so row 10 never spills to the next page
+  PAD_SIDE: 7,                 // text inset inside each label
+};
+
+/** Labels tab → [{row, agent, agents[], name, addr1, addr2, city, state, zip, print}] (reads what's on the tab, incl. manual edits). */
+function readLabelsTab_() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.OUTPUT_SHEET);
+  if (!sh || sh.getLastRow() < 2) throw new Error('No labels yet. Run Build Labels first.');
+  const v = sh.getDataRange().getValues();
+  const h = v[0].map(x => String(x).trim().toLowerCase());
+  const c = n => h.indexOf(n.toLowerCase());
+  const col = { agent: c('Agent Name'), name: c('Full Name'), a1: c('Address'), a2: c('Address 2'), city: c('City'),
+                state: c('State'), zip: c('Zip Code'), print: c('Print?') };
+  if (col.name < 0 || col.a1 < 0) throw new Error('Labels tab is missing "Full Name" / "Address" headers.');
+  const g = (r, i) => i < 0 ? '' : clean_(r[i]);
+  return v.slice(1).map((r, i) => {
+    const agent = g(r, col.agent);
+    return { row: i + 2, agent, agents: agent ? agent.split(' / ').map(x => x.trim()) : [], name: g(r, col.name),
+             addr1: g(r, col.a1), addr2: g(r, col.a2), city: g(r, col.city), state: g(r, col.state), zip: g(r, col.zip),
+             print: col.print >= 0 && r[col.print] === true };
+  }).filter(x => x.name || x.addr1);
+}
+
+/** For the print step: agents (by PRIMARY agent = first listed) with counts, total, ticked. */
+function getPrintOptions() {
+  const L = readLabelsTab_();
+  const n = {};
+  L.forEach(x => { const a = x.agents[0] || BLANK; n[a] = (n[a] || 0) + 1; });
+  return {
+    total: L.length,
+    checked: L.filter(x => x.print).length,
+    multiAgent: L.filter(x => x.agents.length > 1).length,
+    agents: Object.keys(n).sort().map(a => ({ v: a, n: n[a] })),
+  };
+}
+
+/**
+ * opts = {mode: 'all'|'agent'|'checked', agents: [..], perAgentDoc: bool, align: 'BOTTOM'|'CENTER'|'TOP',
+ *         startAt: 1-30, fontSize: 8-12}
+ * Returns [{title, url, count}].
+ */
+function printLabels(opts) {
+  const L = readLabelsTab_();
+  const start = Math.min(30, Math.max(1, parseInt(opts.startAt, 10) || 1));
+  const font = Math.min(12, Math.max(7, parseInt(opts.fontSize, 10) || 10));
+  const primary = x => x.agents[0] || BLANK;
+  let pick = L;
+  if (opts.mode === 'checked') pick = L.filter(x => x.print);
+  if (opts.mode === 'agent') { const set = new Set(opts.agents || []); pick = L.filter(x => set.has(primary(x))); }
+  if (!pick.length) throw new Error('No labels selected.');
+
+  const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+  const batches = [];
+  if (opts.mode === 'agent' && opts.perAgentDoc) {
+    const by = {};
+    pick.forEach(x => { (by[primary(x)] = by[primary(x)] || []).push(x); });
+    Object.keys(by).sort().forEach(a => batches.push({ title: 'Labels 5160 – ' + a + ' – ' + stamp, items: by[a] }));
+  } else {
+    batches.push({ title: 'Labels 5160 – ' + (opts.mode === 'agent' ? (opts.agents || []).join(', ').slice(0, 60)
+                                              : opts.mode === 'checked' ? 'selected' : 'all') + ' – ' + stamp, items: pick });
+  }
+  const folder = (() => { try { return DriveApp.getFileById(SpreadsheetApp.getActiveSpreadsheet().getId()).getParents().next(); } catch (e) { return null; } })();
+  return batches.map((b, i) => {   // "Start at #" (partial sheet) applies to the first Doc only
+    const doc = buildAveryDoc_(b.title, b.items.map(labelLines), { start: i === 0 ? start : 1, font, align: opts.align || 'BOTTOM' });
+    if (folder) { try { DriveApp.getFileById(doc.id).moveTo(folder); } catch (e) { /* keep in My Drive */ } }
+    return { title: b.title, url: doc.url, count: b.items.length };
+  });
+}
+
+/** Avery 5160 Doc: one table (label | gap | label | gap | label), 72pt rows, no borders. */
+function buildAveryDoc_(title, labels, o) {
+  const A = AVERY_5160;
+  const cells = layoutCells(labels, o.start, A.COLS);           // [[lines|null x3], ...]
+  const doc = DocumentApp.create(title);
+  const body = doc.getBody();
+  body.setPageWidth(612).setPageHeight(792)
+      .setMarginTop(A.MARGIN_TOP).setMarginBottom(A.MARGIN_BOTTOM)
+      .setMarginLeft(A.MARGIN_SIDE).setMarginRight(A.MARGIN_SIDE);
+  const grid = cells.map(r => [r[0], null, r[1], null, r[2]].map(x => x ? x.join('\n') : ''));
+  const table = body.insertTable(0, grid);
+  table.setBorderWidth(0);
+  [A.LABEL_W, A.GAP_W, A.LABEL_W, A.GAP_W, A.LABEL_W].forEach((w, i) => table.setColumnWidth(i, w));
+  const va = DocumentApp.VerticalAlignment[o.align] || DocumentApp.VerticalAlignment.BOTTOM;
+  for (let r = 0; r < table.getNumRows(); r++) {
+    const row = table.getRow(r);
+    row.setMinimumHeight(A.LABEL_H);
+    for (let c = 0; c < 5; c++) {
+      const cell = row.getCell(c);
+      const isGap = c % 2 === 1;
+      cell.setPaddingTop(isGap ? 0 : 3).setPaddingBottom(isGap ? 0 : 3)
+          .setPaddingLeft(isGap ? 0 : A.PAD_SIDE).setPaddingRight(isGap ? 0 : 2)
+          .setVerticalAlignment(va);
+      for (let k = 0; k < cell.getNumChildren(); k++) {
+        const p = cell.getChild(k);
+        if (p.getType() !== DocumentApp.ElementType.PARAGRAPH) continue;
+        const para = p.asParagraph();
+        para.setSpacingBefore(0).setSpacingAfter(0).setLineSpacing(1);
+        if (para.getText()) para.editAsText().setFontFamily('Arial').setFontSize(o.font);
+        else para.setAttributes(tinyAttrs_());
+      }
+    }
+  }
+  // Docs always keeps a paragraph after a table: make it 1pt so it never creates a blank page.
+  const last = body.getChild(body.getNumChildren() - 1);
+  if (last.getType() === DocumentApp.ElementType.PARAGRAPH) last.asParagraph().setAttributes(tinyAttrs_());
+  const out = { id: doc.getId(), url: doc.getUrl() };
+  doc.saveAndClose();
+  return out;
+}
+
+function tinyAttrs_() {
+  const a = {};
+  a[DocumentApp.Attribute.FONT_SIZE] = 1;
+  a[DocumentApp.Attribute.SPACING_AFTER] = 0;
+  a[DocumentApp.Attribute.SPACING_BEFORE] = 0;
+  a[DocumentApp.Attribute.LINE_SPACING] = 1;
+  return a;
+}
+
 // ===== CORE (pure; no Sheets calls — testable) =====
+
+const STATE_ABBR = { ALABAMA: 'AL', ALASKA: 'AK', ARIZONA: 'AZ', ARKANSAS: 'AR', CALIFORNIA: 'CA', COLORADO: 'CO',
+  CONNECTICUT: 'CT', DELAWARE: 'DE', 'DISTRICT OF COLUMBIA': 'DC', FLORIDA: 'FL', GEORGIA: 'GA', HAWAII: 'HI', IDAHO: 'ID',
+  ILLINOIS: 'IL', INDIANA: 'IN', IOWA: 'IA', KANSAS: 'KS', KENTUCKY: 'KY', LOUISIANA: 'LA', MAINE: 'ME', MARYLAND: 'MD',
+  MASSACHUSETTS: 'MA', MICHIGAN: 'MI', MINNESOTA: 'MN', MISSISSIPPI: 'MS', MISSOURI: 'MO', MONTANA: 'MT', NEBRASKA: 'NE',
+  NEVADA: 'NV', 'NEW HAMPSHIRE': 'NH', 'NEW JERSEY': 'NJ', 'NEW MEXICO': 'NM', 'NEW YORK': 'NY', 'NORTH CAROLINA': 'NC',
+  'NORTH DAKOTA': 'ND', OHIO: 'OH', OKLAHOMA: 'OK', OREGON: 'OR', PENNSYLVANIA: 'PA', 'RHODE ISLAND': 'RI',
+  'SOUTH CAROLINA': 'SC', 'SOUTH DAKOTA': 'SD', TENNESSEE: 'TN', TEXAS: 'TX', UTAH: 'UT', VERMONT: 'VT', VIRGINIA: 'VA',
+  WASHINGTON: 'WA', 'WEST VIRGINIA': 'WV', WISCONSIN: 'WI', WYOMING: 'WY', 'PUERTO RICO': 'PR', GUAM: 'GU' };
+
+/** One label → lines: Name / street (+ Address 2 on same line if it fits, else own line) / City, ST ZIP. */
+function labelLines(x) {
+  const lines = [];
+  if (x.name) lines.push(x.name);
+  const street = [x.addr1, x.addr2].filter(Boolean).join(' ');
+  if (street.length <= 34 || !x.addr2) lines.push(street); else { lines.push(x.addr1); lines.push(x.addr2); }
+  const st = STATE_ABBR[String(x.state || '').trim().toUpperCase()] || String(x.state || '').trim();
+  const zip = x.zip ? formatZip(x.zip) : '';
+  lines.push([x.city ? x.city + ',' : '', st, zip].filter(Boolean).join(' '));
+  return lines.filter(Boolean);
+}
+
+/** Labels → rows of 3 cells, first (start-1) cells blank (reuse a partly used sheet). */
+function layoutCells(labels, start, cols) {
+  const flat = new Array(Math.max(0, start - 1)).fill(null).concat(labels);
+  const rows = [];
+  for (let i = 0; i < flat.length; i += cols) {
+    const r = flat.slice(i, i + cols);
+    while (r.length < cols) r.push(null);
+    rows.push(r);
+  }
+  return rows;
+}
 
 /**
  * Full Name = TRIM(First Middle Last). Needs First and/or Last Name headers.
@@ -961,4 +1125,4 @@ function writeSheet_(ss, name, header, rows) {
 }
 
 // Node test hook (ignored by Apps Script)
-if (typeof module !== 'undefined') module.exports = { agentsOf, splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
+if (typeof module !== 'undefined') module.exports = { labelLines, layoutCells, STATE_ABBR, AVERY_5160, agentsOf, splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
