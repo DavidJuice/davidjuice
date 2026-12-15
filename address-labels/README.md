@@ -21,7 +21,8 @@ AgencyBloc report → 1 label row per household, names combined, filtered by age
 4. **Build Labels** → Labels + Review tabs written.
 
 ## Output (Labels tab)
-Full Name · Address · Address 2 · City · State · Zip Code · Note (no AgencyBloc links on this tab)
+Agent Name · Full Name · Address · Address 2 · City · State · Zip Code · Note (no AgencyBloc links on this tab)
+- Sorted by Agent Name (branch hand-out). Household w/ 2+ agents → all listed (most policies first) + light orange + Note "Multiple agents — choose one branch". Blank agent → last.
 - Names: same last → "David & Jane Ju"; different → "David Ju & Jane Kim".
 - >5 people → yellow + Note. Near-match (not combined) → light orange + Note.
 - Only IDENTICAL addresses combined (after formatting: St/Street, Apt/#, case, ZIP+4, Ft/Fort). Near-matches (street typo ≤2 letters, or same street + different city) → NOT combined; separate labels, light orange, Note "NOT combined — possibly same address as Labels row N". People on the less common spelling → Address Fixes.

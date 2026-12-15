@@ -42,6 +42,7 @@ const CONFIG = {
     ZIP:    ['Zip Code', 'Zip', 'Postal Code'],
     CITY:   ['City'],
     STATE:  ['State'],
+    AGENT:  ['Agent Name'],
     DOB:    ['Date of Birth', 'DOB', 'Birth Date', 'Birthdate'],
   },
   // Deceased: NEVER labeled. Policy-report columns checked for a "Deceased" value (plus Relationship report Deceased Date).
@@ -205,6 +206,7 @@ function buildLabelsFiltered(sel, age, opts) {
     first: get(x.r, 'FIRST'), middle: get(x.r, 'MIDDLE'), last: get(x.r, 'LAST'), full: get(x.r, 'FULL'),
     addr1: get(x.r, 'ADDR1'), addr2: get(x.r, 'ADDR2'),
     zip: get(x.r, 'ZIP'), city: get(x.r, 'CITY'), state: get(x.r, 'STATE'),
+    agent: get(x.r, 'AGENT'),
     dob: get(x.r, 'DOB'), phones: phoneCols.map(i => clean_(x.r[i])),
     _statusDeceased: decCols.some(i => CONFIG.DECEASED_RE.test(String(x.r[i] || ''))),
   })).map(r => toPerson(r, CONFIG))
@@ -255,12 +257,13 @@ function readRaw_() {
 }
 
 function writeLabels_(ss, labels, fx) {
-  const header = ['Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Note'];
-  const rows = labels.map((h, i) => [h.names, h.addr1, h.addr2, h.city, h.state, h.zip, noteText_(h, fx, i).text]);
+  const header = ['Agent Name', 'Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Note'];
+  const NOTE_COL = 8;
+  const rows = labels.map((h, i) => [h.agent, h.names, h.addr1, h.addr2, h.city, h.state, h.zip, noteText_(h, fx, i).text]);
   const sh = writeSheet_(ss, CONFIG.OUTPUT_SHEET, header, rows);
   if (!labels.length) return;
   // Note: fix names link to their row on the Address Fixes tab
-  sh.getRange(2, 7, labels.length, 1).setRichTextValues(labels.map((h, i) => {
+  sh.getRange(2, NOTE_COL, labels.length, 1).setRichTextValues(labels.map((h, i) => {
     const nt = noteText_(h, fx, i);
     const b = SpreadsheetApp.newRichTextValue().setText(nt.text);
     nt.links.forEach(l => b.setLinkUrl(l.start, l.end, l.url));
@@ -295,12 +298,12 @@ function noteText_(h, fx, labelIdx) {
  */
 function writeFixes_(ss, labels, labelsGid) {
   const header = ['Person (click → AgencyBloc policy)', 'Policy ID', 'Issue', 'Their Address', 'Their Address 2', 'Their City',
-                  'State', 'Zip', 'Likely Correct (most common)', 'Their Labels Row'];
+                  'State', 'Zip', 'Likely Correct (most common)', 'Their Labels Row', 'Agent Name'];
   const rows = [], meta = [], rowOf = {};
   labels.forEach((h, i) => h.fixes.forEach((f, k) => f.policies.forEach(pol => {
     if (rowOf[i + ':' + k] == null) rowOf[i + ':' + k] = rows.length + 2;
     rows.push([f.name, pol.policyId, f.issue, pol.addr1, pol.addr2, pol.city, pol.state, pol.zip,
-               f.compareTo, String(i + 2)]);
+               f.compareTo, String(i + 2), pol.agent]);
     meta.push(pol);
   })));
   const sh = writeSheet_(ss, CONFIG.FIXES_SHEET, header, rows);
@@ -629,7 +632,7 @@ function fixPolicies(recs, pk, v, cfg) {
     const k = r.policyId || ('ROW:' + r.row);
     if (seen[k]) return;
     seen[k] = true;
-    out.push({ policyId: r.policyId, url: linkFor(r, cfg), addr1: r.addr1, addr2: r.addr2, city: r.city,
+    out.push({ policyId: r.policyId, agent: r.agent || '', url: linkFor(r, cfg), addr1: r.addr1, addr2: r.addr2, city: r.city,
                state: r.state, zip: formatZip(r.zip), diffStreet, diffCity });
   });
   return out;
@@ -661,6 +664,13 @@ function addressVariants(recs) {
     minority.push({ rec: v.people[pk], pk });
   }));
   return { majority, minority, tie };
+}
+
+/** Unique Agent Names of a label's rows, most policy rows first (ties: A→Z). */
+function agentsOf(recs) {
+  const n = {};
+  recs.forEach(r => { if (r.agent) n[r.agent] = (n[r.agent] || 0) + 1; });
+  return Object.keys(n).sort((a, b) => n[b] - n[a] || (a < b ? -1 : 1));
 }
 
 function listJoin(a) {
@@ -733,6 +743,13 @@ function groupHouseholds(records, cfg, opts) {
       return u;
     });
   });
+  // Sort labels by primary Agent Name (branch hand-out); stable within an agent.
+  units.forEach(u => { u.agents = agentsOf(u.recs); u.ord = u.idx; });
+  units.sort((a, b) => {
+    const x = (a.agents[0] || '\uffff').toUpperCase(), y = (b.agents[0] || '\uffff').toUpperCase();
+    return x < y ? -1 : x > y ? 1 : a.ord - b.ord;
+  });
+  units.forEach((u, i) => { u.idx = i; u.recs.forEach(r => { r._unit = i; }); });
   const rowsOf = gs => [].concat.apply([], gs.map(g => unitsOfGroup[g.idx].map(u => u.idx + 2)));
 
   // Clusters of near-matching addresses → majority address = likely correct; others → Address Fixes.
@@ -779,8 +796,10 @@ function groupHouseholds(records, cfg, opts) {
     if (nearNote[u.g.idx]) { notes.push(nearNote[u.g.idx]); if (!color) color = cfg.HIGHLIGHT_OTHER; }
     const sibs = unitsOfGroup[u.g.idx].filter(o => o !== u);
     if (sibs.length) notes.push('Same address as Labels row ' + sibs.map(o => o.idx + 2).join(', ') + ' — no relationship on file, separate label');
+    if (u.agents.length > 1) { notes.push('Multiple agents (' + u.agents.join(' / ') + ') — choose one branch'); if (!color) color = cfg.HIGHLIGHT_OTHER; }
     const best = pickBestAddress_(u.recs);
     return {
+      agent: u.agents.join(' / '),
       names: n.text, count: n.count,
       addr1: best.addr1, addr2: best.addr2,
       city: best.city, state: best.state, zip: formatZip(best.zip),
@@ -942,4 +961,4 @@ function writeSheet_(ss, name, header, rows) {
 }
 
 // Node test hook (ignored by Apps Script)
-if (typeof module !== 'undefined') module.exports = { splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
+if (typeof module !== 'undefined') module.exports = { agentsOf, splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
