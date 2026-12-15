@@ -32,12 +32,13 @@ const CONFIG = {
   PRINT_LOG_SHEET: 'Printed Labels',     // 1 row per generated Doc, newest on top
   // Dec 15, 2026: return-address (company) labels, 1 per client label, per branch.
   // agents = Agent Name as on the Labels tab (matched ignoring case, punctuation and word order).
+  // Dec 15, 2026: office names per user (Lakewood address = "Tacoma Office"); name is used in Doc titles.
   BRANCHES: [
-    { name: 'Lynnwood', agents: ['Pak, Kwang', 'Kim, Sng'],
+    { name: 'Lynnwood Office', agents: ['Pak, Kwang', 'Kim, Sng'],
       lines: ['Ace Insurance & Retirement Services, Inc.', '3301 184th St SW #115', 'Lynnwood, WA 98037'] },
-    { name: 'Federal Way', agents: ['Chang, Yooncheong'],
+    { name: 'Federal Way Office', agents: ['Chang, Yooncheong'],
       lines: ['Ace Insurance & Retirement Services, Inc.', '33100 Pacific Hwy S #1', 'Federal Way, WA 98003'] },
-    { name: 'Lakewood', agents: ['Combs Lee, Ok'],
+    { name: 'Tacoma Office', agents: ['Combs Lee, Ok'],
       lines: ['Ace Insurance & Retirement Services, Inc.', '8718 S Tacoma Way #H', 'Lakewood, WA 98499'] },
   ],
   RETURN_FONT: 9,   // company name is 188pt wide at Arial 10 > 180pt usable → wraps; 9pt fits on one line
