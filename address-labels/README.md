@@ -32,6 +32,7 @@ Agent Name · Full Name · Address · Address 2 · City · State · Zip Code · 
 ## Print labels (Avery 5160)
 **Label Tools > Print Labels (Avery 5160)**, or "Print labels" button after Build. Reads the current Labels tab (edit/delete rows there first if needed).
 - Which: All · By agent (tick agents; optional separate Doc per agent) · Only rows ticked in **Print?** column (pick individual addresses).
+- **Separate client Doc per office** (default on): client labels split by office via `CONFIG.BRANCHES`; agents w/o office → "No office" Doc. Order: office client Doc, then its return Doc.
 - Multi-agent label → counted under the first agent listed.
 - Layout: text position Bottom (default) / Middle / Top · Start at label # (partial sheet, first Doc only) · Arial, font 7–12 (default 10), Bold (default off), cell vertical alignment Bottom (= Word Table Properties → Cell → Bottom).
 - **Company return-address labels** (checkbox, default on): 1 per client label, per branch (by primary agent), separate Doc per branch, start at label 1, Arial 9 (company name doesn't fit one line at 10). Branch ↔ agent list = `CONFIG.BRANCHES` in Code.gs (Lynnwood: Pak, Kwang + Kim, Sng · Federal Way: Chang, Yooncheong · Lakewood: Combs Lee, Ok). Agent match ignores case/punctuation/word order. Agent not listed / blank → no return labels, shown in red in dialog.

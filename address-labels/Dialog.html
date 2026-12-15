@@ -140,6 +140,8 @@
       <div id="pMulti" class="muted" style="margin-left:22px"></div>
     </div>
     <div><label><input type="radio" name="pm" value="checked" onchange="pUi()"> Only rows ticked in the "Print?" column (<span id="pChecked">0</span>)</label></div>
+    <div style="margin-top:6px;border-top:1px solid #eee;padding-top:6px"><label><input type="checkbox" id="pOffice" checked onchange="pUi()"> <b>Separate client Doc per office</b></label>
+      <span class="muted">— Lynnwood / Federal Way / Lakewood (overrides "per agent")</span></div>
   </div>
   <div class="box">
     <b>Layout</b>
@@ -411,7 +413,7 @@ function pUi() {
     : POPT.agents.reduce(function (s, a, i) { return s + (document.querySelector('.pa[data-i="' + i + '"]').checked ? a.n : 0); }, 0);
   var sheets = Math.ceil((n + (+$('pStart').value || 1) - 1) / 30);
   pRetUi(m);
-  $('pCount').textContent = n + ' label(s)' + (n ? ' · ' + sheets + ' sheet(s)' + (m === 'agent' && $('pPerDoc').checked ? ' min.' : '') : '');
+  $('pCount').textContent = n + ' label(s)' + (n ? ' · ' + sheets + ' sheet(s)' + (m === 'agent' && $('pPerDoc').checked || $('pOffice').checked ? ' min.' : '') : '');
   $('pGo').disabled = n === 0;
 }
 function pRetUi(m) {
@@ -428,7 +430,7 @@ function pRetUi(m) {
     (miss.length ? '<div class="err">No branch address (no return labels): ' + miss.join(', ') + ' — add to CONFIG.BRANCHES in Code.gs.</div>' : '');
 }
 function doPrint() {
-  var opts = { mode: pMode(), agents: pAgentsSel(), perAgentDoc: $('pPerDoc').checked,
+  var opts = { mode: pMode(), agents: pAgentsSel(), perAgentDoc: $('pPerDoc').checked, perOffice: $('pOffice').checked,
     align: $('pAlign').value, startAt: $('pStart').value, fontSize: $('pFont').value, outline: $('pOutline').checked, bold: $('pBold').checked, returnLabels: $('pRet').checked };
   $('pGo').disabled = true; $('docs').innerHTML = '';
   busy('Creating Google Doc… (large lists can take a minute)');

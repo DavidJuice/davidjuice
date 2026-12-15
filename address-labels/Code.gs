@@ -407,7 +407,7 @@ function returnBatches(items, cfg) {
 
 /**
  * opts = {mode: 'all'|'agent'|'checked', agents: [..], perAgentDoc: bool, align: 'BOTTOM'|'CENTER'|'TOP',
- *         startAt: 1-30, fontSize: 7-12, bold: bool (default false), outline: bool, returnLabels: bool}
+ *         startAt: 1-30, fontSize: 7-12, bold: bool (default false), outline: bool, returnLabels: bool, perOffice: bool}
  * Returns {docs: [{title, url, count, ...}], unmatched: ['Agent (n)', ...]}.
  * Returns [{title, url, count}].
  */
@@ -423,7 +423,12 @@ function printLabels(opts) {
 
   const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
   const batches = [];
-  if (opts.mode === 'agent' && opts.perAgentDoc) {
+  if (opts.perOffice) {   // Dec 15, 2026: 1 client Doc per office (branch), in CONFIG.BRANCHES order; agents w/o office last
+    const by = {}, NONE = 'No office';
+    pick.forEach(x => { const b = branchFor(primary(x), CONFIG), k = b ? b.name : NONE; (by[k] = by[k] || []).push(x); });
+    (CONFIG.BRANCHES || []).map(b => b.name).concat(NONE).filter(k => by[k])
+      .forEach(k => batches.push({ title: 'Labels 5160 – ' + k + ' – ' + stamp, items: by[k], office: k }));
+  } else if (opts.mode === 'agent' && opts.perAgentDoc) {
     const by = {};
     pick.forEach(x => { (by[primary(x)] = by[primary(x)] || []).push(x); });
     Object.keys(by).sort().forEach(a => batches.push({ title: 'Labels 5160 – ' + a + ' – ' + stamp, items: by[a] }));
@@ -438,7 +443,7 @@ function printLabels(opts) {
     const doc = buildAveryDoc_(b.title, b.items.map(labelLines), { start: st, font, align, outline, bold });
     if (folder) { try { DriveApp.getFileById(doc.id).moveTo(folder); } catch (e) { /* keep in My Drive */ } }
     const agents = uniq_(b.items.map(primary)).join(' / ');
-    return { title: b.title, url: doc.url, count: b.items.length, agents, start: st };
+    return { title: b.title, url: doc.url, count: b.items.length, agents, start: st, office: b.office || '' };
   });
   if (opts.returnLabels) {   // Dec 15, 2026: company return labels, separate Doc per branch, always start at label 1
     const rb = returnBatches(pick, CONFIG);
@@ -446,7 +451,9 @@ function printLabels(opts) {
       const title = 'Return labels 5160 – ' + x.branch.name + ' – ' + stamp;
       const doc = buildAveryDoc_(title, Array(x.count).fill(x.branch.lines), { start: 1, font: CONFIG.RETURN_FONT, align, outline, bold });
       if (folder) { try { DriveApp.getFileById(doc.id).moveTo(folder); } catch (e) { /* keep in My Drive */ } }
-      out.push({ title, url: doc.url, count: x.count, agents: x.agents.join(' / '), start: 1, ret: true });
+      const r = { title, url: doc.url, count: x.count, agents: x.agents.join(' / '), start: 1, ret: true, office: x.branch.name };
+      const at = out.map(d => d.office).lastIndexOf(x.branch.name);   // per office: client Doc then its return Doc
+      if (at >= 0) out.splice(at + 1, 0, r); else out.push(r);
     });
     out.unmatched = Object.keys(rb.unmatched).map(a => a + ' (' + rb.unmatched[a] + ')');
   }
