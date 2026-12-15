@@ -147,11 +147,17 @@
       <label>Text position in label <select id="pAlign"><option value="BOTTOM" selected>Bottom</option><option value="CENTER">Middle</option><option value="TOP">Top</option></select></label>
       <label>Start at label # <input type="number" id="pStart" min="1" max="30" value="1" style="width:55px" oninput="pUi()"></label>
       <label>Font size <input type="number" id="pFont" min="7" max="12" value="10" style="width:50px"></label>
-      <label><input type="checkbox" id="pBold" checked> Bold</label>
+      <label><input type="checkbox" id="pBold"> Bold</label>
     </div>
     <div style="margin-top:6px"><label><input type="checkbox" id="pOutline"> Show label outlines</label>
       <span class="muted">— like Word's "View Gridlines", but these PRINT (Google Docs has no hidden gridlines). Use for a plain-paper test print, then re-create without.</span></div>
     <div class="muted" style="margin-top:4px">Start at # = skip used labels on a partial sheet (1 = top-left, numbered left→right, top→bottom; first Doc only). Print at 100% / "Actual size".</div>
+  </div>
+  <div class="box">
+    <label><b><input type="checkbox" id="pRet" checked onchange="pUi()"> Also create company return-address labels</b></label>
+    <div class="muted" style="margin:2px 0 0 22px">1 per client label, branch address by agent, separate Doc per branch, Arial 9.</div>
+    <div id="pRetInfo" style="margin:4px 0 0 22px"></div>
+    
   </div>
   <div class="row">
     <button id="pBack" onclick="go('step3')">← Back</button>
@@ -404,16 +410,31 @@ function pUi() {
   var n = m === 'all' ? POPT.total : m === 'checked' ? POPT.checked
     : POPT.agents.reduce(function (s, a, i) { return s + (document.querySelector('.pa[data-i="' + i + '"]').checked ? a.n : 0); }, 0);
   var sheets = Math.ceil((n + (+$('pStart').value || 1) - 1) / 30);
+  pRetUi(m);
   $('pCount').textContent = n + ' label(s)' + (n ? ' · ' + sheets + ' sheet(s)' + (m === 'agent' && $('pPerDoc').checked ? ' min.' : '') : '');
   $('pGo').disabled = n === 0;
 }
+function pRetUi(m) {
+  var on = $('pRet').checked, by = {}, miss = [];
+  $('pRetInfo').innerHTML = '';
+  if (!on) return;
+  if (m === 'checked') { $('pRetInfo').innerHTML = '<span class="muted">Counts per branch shown after creating.</span>'; return; }
+  POPT.agents.forEach(function (a, i) {
+    if (m === 'agent' && !document.querySelector('.pa[data-i="' + i + '"]').checked) return;
+    if (a.branch) by[a.branch] = (by[a.branch] || 0) + a.n; else miss.push(esc(a.v) + ' (' + a.n + ')');
+  });
+  var parts = Object.keys(by).map(function (b) { return esc(b) + ': <b>' + by[b] + '</b>'; });
+  $('pRetInfo').innerHTML = (parts.length ? 'Return labels → ' + parts.join(' · ') : '') +
+    (miss.length ? '<div class="err">No branch address (no return labels): ' + miss.join(', ') + ' — add to CONFIG.BRANCHES in Code.gs.</div>' : '');
+}
 function doPrint() {
   var opts = { mode: pMode(), agents: pAgentsSel(), perAgentDoc: $('pPerDoc').checked,
-    align: $('pAlign').value, startAt: $('pStart').value, fontSize: $('pFont').value, outline: $('pOutline').checked, bold: $('pBold').checked };
+    align: $('pAlign').value, startAt: $('pStart').value, fontSize: $('pFont').value, outline: $('pOutline').checked, bold: $('pBold').checked, returnLabels: $('pRet').checked };
   $('pGo').disabled = true; $('docs').innerHTML = '';
   busy('Creating Google Doc… (large lists can take a minute)');
-  google.script.run.withSuccessHandler(function (docs) {
-    $('pGo').disabled = false; msg('');
+  google.script.run.withSuccessHandler(function (res) {
+    var docs = res.docs;
+    $('pGo').disabled = false; msg(res.unmatched.length ? 'No branch address → no return labels for: ' + esc(res.unmatched.join(', ')) : '', res.unmatched.length ? 'err' : '');
     $('docs').innerHTML = '<p class="ok">Created ' + docs.length + ' Doc(s):</p><ul>' + docs.map(function (d) {
       return '<li><a href="' + esc(d.url) + '" target="_blank">' + esc(d.title) + '</a> — ' + d.count + ' label(s)</li>';
     }).join('') + '</ul><p class="muted">Links also saved in the "Printed Labels" tab. In Docs: File → Print → Scale 100% (Actual size), margins Default. Test on plain paper behind a 5160 sheet first.</p>';

@@ -30,6 +30,17 @@ const CONFIG = {
   FIXES_SHEET: 'Address Fixes',
   REL_SHEET: 'Relationships',
   PRINT_LOG_SHEET: 'Printed Labels',     // 1 row per generated Doc, newest on top
+  // Dec 15, 2026: return-address (company) labels, 1 per client label, per branch.
+  // agents = Agent Name as on the Labels tab (matched ignoring case, punctuation and word order).
+  BRANCHES: [
+    { name: 'Lynnwood', agents: ['Pak, Kwang', 'Kim, Sng'],
+      lines: ['Ace Insurance & Retirement Services, Inc.', '3301 184th St SW #115', 'Lynnwood, WA 98037'] },
+    { name: 'Federal Way', agents: ['Chang, Yooncheong'],
+      lines: ['Ace Insurance & Retirement Services, Inc.', '33100 Pacific Hwy S #1', 'Federal Way, WA 98003'] },
+    { name: 'Lakewood', agents: ['Combs Lee, Ok'],
+      lines: ['Ace Insurance & Retirement Services, Inc.', '8718 S Tacoma Way #H', 'Lakewood, WA 98499'] },
+  ],
+  RETURN_FONT: 9,   // company name is 188pt wide at Arial 10 > 180pt usable → wraps; 9pt fits on one line
   // Header aliases (matched case/space/punctuation-insensitive, first match wins).
   HEADERS: {
     ID:     ['Individual ID', 'Individual Id', 'IndividualID'],
@@ -370,13 +381,34 @@ function getPrintOptions() {
     total: L.length,
     checked: L.filter(x => x.print).length,
     multiAgent: L.filter(x => x.agents.length > 1).length,
-    agents: Object.keys(n).sort().map(a => ({ v: a, n: n[a] })),
+    agents: Object.keys(n).sort().map(a => { const b = branchFor(a, CONFIG); return { v: a, n: n[a], branch: b ? b.name : '' }; }),
   };
+}
+
+/** Agent name → branch from CONFIG.BRANCHES, or null. Match ignores case, punctuation, word order. */
+function agentKey_(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean).sort().join(' '); }
+function branchFor(agent, cfg) {
+  const k = agentKey_(agent);
+  if (!k) return null;
+  return (cfg.BRANCHES || []).find(b => b.agents.some(a => agentKey_(a) === k)) || null;
+}
+
+/** Return-label batches: per branch, 1 company label per client label (by primary agent). unmatched = {agent: n}. */
+function returnBatches(items, cfg) {
+  const by = {}, unmatched = {};
+  items.forEach(x => {
+    const a = x.agents[0] || BLANK, b = branchFor(a, cfg);
+    if (!b) { unmatched[a] = (unmatched[a] || 0) + 1; return; }
+    (by[b.name] = by[b.name] || { branch: b, n: 0, agents: {} }).n++;
+    by[b.name].agents[a] = 1;
+  });
+  return { batches: (cfg.BRANCHES || []).filter(b => by[b.name]).map(b => ({ branch: b, count: by[b.name].n, agents: Object.keys(by[b.name].agents) })), unmatched };
 }
 
 /**
  * opts = {mode: 'all'|'agent'|'checked', agents: [..], perAgentDoc: bool, align: 'BOTTOM'|'CENTER'|'TOP',
- *         startAt: 1-30, fontSize: 7-12, bold: bool (default true), outline: bool}
+ *         startAt: 1-30, fontSize: 7-12, bold: bool (default false), outline: bool, returnLabels: bool}
+ * Returns {docs: [{title, url, count, ...}], unmatched: ['Agent (n)', ...]}.
  * Returns [{title, url, count}].
  */
 function printLabels(opts) {
@@ -396,20 +428,30 @@ function printLabels(opts) {
     pick.forEach(x => { (by[primary(x)] = by[primary(x)] || []).push(x); });
     Object.keys(by).sort().forEach(a => batches.push({ title: 'Labels 5160 – ' + a + ' – ' + stamp, items: by[a] }));
   } else {
-    batches.push({ title: 'Labels 5160 – ' + (opts.mode === 'agent' ? (opts.agents || []).join(', ').slice(0, 60)
+    batches.push({ title: 'Labels 5160 – ' + (opts.mode === 'agent' ? (opts.agents || []).join(' / ').slice(0, 60)
                                               : opts.mode === 'checked' ? 'selected' : 'all') + ' – ' + stamp, items: pick });
   }
   const folder = (() => { try { return DriveApp.getFileById(SpreadsheetApp.getActiveSpreadsheet().getId()).getParents().next(); } catch (e) { return null; } })();
-  const align = opts.align || 'BOTTOM', outline = !!opts.outline, bold = opts.bold !== false;   // default Arial 10 bold
+  const align = opts.align || 'BOTTOM', outline = !!opts.outline, bold = opts.bold === true;   // Dec 15, 2026: bold off by default (user)
   const out = batches.map((b, i) => {   // "Start at #" (partial sheet) applies to the first Doc only
     const st = i === 0 ? start : 1;
     const doc = buildAveryDoc_(b.title, b.items.map(labelLines), { start: st, font, align, outline, bold });
     if (folder) { try { DriveApp.getFileById(doc.id).moveTo(folder); } catch (e) { /* keep in My Drive */ } }
-    const agents = uniq_(b.items.map(primary)).join(', ');
+    const agents = uniq_(b.items.map(primary)).join(' / ');
     return { title: b.title, url: doc.url, count: b.items.length, agents, start: st };
   });
+  if (opts.returnLabels) {   // Dec 15, 2026: company return labels, separate Doc per branch, always start at label 1
+    const rb = returnBatches(pick, CONFIG);
+    rb.batches.forEach(x => {
+      const title = 'Return labels 5160 – ' + x.branch.name + ' – ' + stamp;
+      const doc = buildAveryDoc_(title, Array(x.count).fill(x.branch.lines), { start: 1, font: CONFIG.RETURN_FONT, align, outline, bold });
+      if (folder) { try { DriveApp.getFileById(doc.id).moveTo(folder); } catch (e) { /* keep in My Drive */ } }
+      out.push({ title, url: doc.url, count: x.count, agents: x.agents.join(' / '), start: 1, ret: true });
+    });
+    out.unmatched = Object.keys(rb.unmatched).map(a => a + ' (' + rb.unmatched[a] + ')');
+  }
   writePrintLog_(out, { mode: opts.mode, align, font: font + (bold ? ' bold' : ''), outline });
-  return out;
+  return { docs: out, unmatched: out.unmatched || [] };
 }
 
 /** "Printed Labels" tab: one row per Doc, newest on top, Doc title links to the Doc. */
@@ -426,7 +468,8 @@ function writePrintLog_(docs, o) {
   const which = { all: 'All', agent: 'By agent', checked: 'Ticked rows' }[o.mode] || o.mode;
   const pos = { BOTTOM: 'Bottom', CENTER: 'Middle', TOP: 'Top' }[o.align] || o.align;
   const now = new Date();
-  const rows = docs.map(d => [now, d.title, d.count, Math.ceil((d.count + d.start - 1) / 30), which, d.agents, pos, d.start, o.font, o.outline ? 'Yes' : 'No']);
+  const rows = docs.map(d => [now, d.title, d.count, Math.ceil((d.count + d.start - 1) / 30), d.ret ? 'Return (company)' : which, d.agents, pos, d.start,
+    d.ret ? CONFIG.RETURN_FONT + (o.font.indexOf('bold') > 0 ? ' bold' : '') : o.font, o.outline ? 'Yes' : 'No']);
   sh.insertRowsAfter(1, rows.length);
   sh.getRange(2, 1, rows.length, head.length).setValues(rows).setBackground(null).setFontWeight('normal');
   sh.getRange(2, 1, rows.length, 1).setNumberFormat('yyyy-mm-dd hh:mm');
@@ -1154,4 +1197,4 @@ function writeSheet_(ss, name, header, rows) {
 }
 
 // Node test hook (ignored by Apps Script)
-if (typeof module !== 'undefined') module.exports = { labelLines, layoutCells, STATE_ABBR, AVERY_5160, agentsOf, splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
+if (typeof module !== 'undefined') module.exports = { branchFor, returnBatches, agentKey_, labelLines, layoutCells, STATE_ABBR, AVERY_5160, agentsOf, splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
