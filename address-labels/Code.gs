@@ -350,7 +350,7 @@ const AVERY_5160 = {           // inches → points (72/in). Letter 8.5x11, 3 co
   LABEL_W: 189, LABEL_H: 72,   // 2.625" x 1"
   GAP_W: 9,                    // 0.125" between columns
   MARGIN_TOP: 36, MARGIN_SIDE: 13.5,   // 0.5", 0.1875"
-  MARGIN_BOTTOM: 30,           // < 36 on purpose: 6pt slack so row 10 never spills to the next page
+  MARGIN_BOTTOM: 12,           // Dec 16, 2026: was 30 → only 9 rows/page printed (user). 12 = 24pt slack; position unaffected (rows start at top margin)
   PAD_SIDE: 7,                 // text inset inside each label
 };
 
@@ -494,39 +494,53 @@ function buildAveryDoc_(title, labels, o) {
   body.setPageWidth(612).setPageHeight(792)
       .setMarginTop(A.MARGIN_TOP).setMarginBottom(A.MARGIN_BOTTOM)
       .setMarginLeft(A.MARGIN_SIDE).setMarginRight(A.MARGIN_SIDE);
-  const grid = cells.map(r => [r[0], null, r[1], null, r[2]].map(x => x ? x.join('\n') : ''));
-  const table = body.insertTable(0, grid);
+  // Dec 16, 2026: one 10-row table PER PAGE + page break (was one long table: rows grew >1" in Docs → 9 rows/page, labels drifted).
+  const va = DocumentApp.VerticalAlignment[o.align] || DocumentApp.VerticalAlignment.BOTTOM;
+  for (let p = 0; p * A.ROWS < cells.length; p++) {
+    const grid = cells.slice(p * A.ROWS, (p + 1) * A.ROWS).map(r => [r[0], null, r[1], null, r[2]].map(x => x ? x.join('\n') : ''));
+    if (p > 0) body.appendPageBreak();
+    const table = p === 0 ? body.insertTable(0, grid) : body.appendTable(grid);
+    formatAveryTable_(table, o, va);
+  }
+  // Every body-level paragraph (Docs' empty one after each table, page-break holders) → 1pt so none adds height.
+  for (let k = 0; k < body.getNumChildren(); k++) {
+    const el = body.getChild(k);
+    if (el.getType() === DocumentApp.ElementType.PARAGRAPH) el.asParagraph().setAttributes(tinyAttrs_());
+  }
+  const out = { id: doc.getId(), url: doc.getUrl() };
+  doc.saveAndClose();
+  return out;
+}
+
+/** Column widths, borders, 1" rows, NO top/bottom cell padding (Dec 16, 2026: padding likely added to row height). */
+function formatAveryTable_(table, o, va) {
+  const A = AVERY_5160;
   if (o.outline) table.setBorderWidth(0.5).setBorderColor('#9e9e9e');   // prints too (Docs has no non-printing gridlines)
   else table.setBorderWidth(0);
   [A.LABEL_W, A.GAP_W, A.LABEL_W, A.GAP_W, A.LABEL_W].forEach((w, i) => table.setColumnWidth(i, w));
-  const va = DocumentApp.VerticalAlignment[o.align] || DocumentApp.VerticalAlignment.BOTTOM;
   for (let r = 0; r < table.getNumRows(); r++) {
     const row = table.getRow(r);
     row.setMinimumHeight(A.LABEL_H);
     for (let c = 0; c < 5; c++) {
       const cell = row.getCell(c);
       const isGap = c % 2 === 1;
-      cell.setPaddingTop(isGap ? 0 : 3).setPaddingBottom(isGap ? 0 : 3)
+      cell.setPaddingTop(0).setPaddingBottom(0)
           .setPaddingLeft(isGap ? 0 : A.PAD_SIDE).setPaddingRight(isGap ? 0 : 2)
           .setVerticalAlignment(va);
-      for (let k = 0; k < cell.getNumChildren(); k++) {
+      const n = cell.getNumChildren();
+      for (let k = 0; k < n; k++) {
         const p = cell.getChild(k);
         if (p.getType() !== DocumentApp.ElementType.PARAGRAPH) continue;
         const para = p.asParagraph();
-        para.setSpacingBefore(0).setSpacingAfter(0).setLineSpacing(1);
-        if (para.getText()) para.editAsText().setFontFamily('Arial').setFontSize(o.font).setBold(!!o.bold);
-        else para.setAttributes(tinyAttrs_());
+        if (!para.getText()) { para.setAttributes(tinyAttrs_()); continue; }
+        // small gap above/below text instead of cell padding (stays inside the 1" row)
+        para.setSpacingBefore(k === 0 && va === DocumentApp.VerticalAlignment.TOP ? 4 : 0)
+            .setSpacingAfter(k === n - 1 && va === DocumentApp.VerticalAlignment.BOTTOM ? 4 : 0).setLineSpacing(1);
+        para.editAsText().setFontFamily('Arial').setFontSize(o.font).setBold(!!o.bold);
       }
     }
   }
-  // Docs always keeps a paragraph after a table: make it 1pt so it never creates a blank page.
-  const last = body.getChild(body.getNumChildren() - 1);
-  if (last.getType() === DocumentApp.ElementType.PARAGRAPH) last.asParagraph().setAttributes(tinyAttrs_());
-  const out = { id: doc.getId(), url: doc.getUrl() };
-  doc.saveAndClose();
-  return out;
 }
-
 function tinyAttrs_() {
   const a = {};
   a[DocumentApp.Attribute.FONT_SIZE] = 1;
