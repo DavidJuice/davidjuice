@@ -276,7 +276,7 @@ function readRaw_() {
 function writeLabels_(ss, labels, fx) {
   const header = ['Agent Name', 'Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Note', 'Print?'];
   const NOTE_COL = 8, PRINT_COL = 9;
-  const rows = labels.map((h, i) => [h.agent, h.names, h.addr1, h.addr2, h.city, h.state, h.zip, noteText_(h, fx, i).text, false]);
+  const rows = labels.map((h, i) => [h.agent, h.names, h.addr1, h.addr2, h.city, stateAbbr(h.state), h.zip, noteText_(h, fx, i).text, false]);   // Dec 16, 2026: state as 2 letters (user)
   const sh = writeSheet_(ss, CONFIG.OUTPUT_SHEET, header, rows);
   if (!labels.length) return;
   sh.getRange(2, PRINT_COL, labels.length, 1).setNumberFormat('General').insertCheckboxes().uncheck();
@@ -343,7 +343,7 @@ function writeFixes_(ss, labels, labelsGid) {
   return out;
 }
 
-// ===== PRINT: Avery 5160 Google Doc =====
+// ===== PRINT: Avery 5160 Word (.docx) =====
 
 const AVERY_5160 = {           // inches → points (72/in). Letter 8.5x11, 3 cols x 10 rows.
   COLS: 3, ROWS: 10,
@@ -422,7 +422,7 @@ function printLabels(opts) {
   if (opts.mode === 'agent') { const set = new Set(opts.agents || []); pick = L.filter(x => set.has(primary(x))); }
   if (!pick.length) throw new Error('No labels selected.');
 
-  const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+  const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH.mm');   // no ':' (invalid in Windows file names)
   const batches = [];
   if (opts.perOffice) {   // Dec 15, 2026: 1 client Doc per office (branch), in CONFIG.BRANCHES order; agents w/o office last
     const by = {}, NONE = 'No office';
@@ -437,22 +437,20 @@ function printLabels(opts) {
     batches.push({ title: 'Labels 5160 – ' + (opts.mode === 'agent' ? (opts.agents || []).join(' / ').slice(0, 60)
                                               : opts.mode === 'checked' ? 'selected' : 'all') + ' – ' + stamp, items: pick });
   }
-  const folder = (() => { try { return DriveApp.getFileById(SpreadsheetApp.getActiveSpreadsheet().getId()).getParents().next(); } catch (e) { return null; } })();
+  const folder = (() => { try { return DriveApp.getFileById(SpreadsheetApp.getActiveSpreadsheet().getId()).getParents().next(); } catch (e) { return null; } })();   // .docx saved next to this sheet
   const align = opts.align || 'BOTTOM', outline = !!opts.outline, bold = opts.bold === true;   // Dec 15, 2026: bold off by default (user)
   const out = batches.map((b, i) => {   // "Start at #" (partial sheet) applies to the first Doc only
     const st = i === 0 ? start : 1;
-    const doc = buildAveryDoc_(b.title, b.items.map(labelLines), { start: st, font, align, outline, bold });
-    if (folder) { try { DriveApp.getFileById(doc.id).moveTo(folder); } catch (e) { /* keep in My Drive */ } }
+    const doc = buildAveryDocx_(b.title, b.items.map(labelLines), { start: st, font, align, outline, bold }, folder);
     const agents = uniq_(b.items.map(primary)).join(' / ');
-    return { title: b.title, url: doc.url, count: b.items.length, agents, start: st, office: b.office || '' };
+    return { title: b.title, url: doc.url, download: doc.download, count: b.items.length, agents, start: st, office: b.office || '' };
   });
   if (opts.returnLabels) {   // Dec 15, 2026: company return labels, separate Doc per branch, always start at label 1
     const rb = returnBatches(pick, CONFIG);
     rb.batches.forEach(x => {
       const title = 'Return labels 5160 – ' + x.branch.name + ' – ' + stamp;
-      const doc = buildAveryDoc_(title, Array(x.count).fill(x.branch.lines), { start: 1, font: CONFIG.RETURN_FONT, align, outline, bold });
-      if (folder) { try { DriveApp.getFileById(doc.id).moveTo(folder); } catch (e) { /* keep in My Drive */ } }
-      const r = { title, url: doc.url, count: x.count, agents: x.agents.join(' / '), start: 1, ret: true, office: x.branch.name };
+      const doc = buildAveryDocx_(title, Array(x.count).fill(x.branch.lines), { start: 1, font: CONFIG.RETURN_FONT, align, outline, bold }, folder);
+      const r = { title, url: doc.url, download: doc.download, count: x.count, agents: x.agents.join(' / '), start: 1, ret: true, office: x.branch.name };
       const at = out.map(d => d.office).lastIndexOf(x.branch.name);   // per office: client Doc then its return Doc
       if (at >= 0) out.splice(at + 1, 0, r); else out.push(r);
     });
@@ -465,7 +463,7 @@ function printLabels(opts) {
 /** "Printed Labels" tab: one row per Doc, newest on top, Doc title links to the Doc. */
 function writePrintLog_(docs, o) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const head = ['Created', 'Google Doc (click to open)', 'Labels', 'Sheets', 'Which', 'Agent(s)', 'Text position', 'Start at #', 'Font', 'Outlines'];
+  const head = ['Created', 'Word file (click to download)', 'Labels', 'Sheets', 'Which', 'Agent(s)', 'Text position', 'Start at #', 'Font', 'Outlines'];
   let sh = ss.getSheetByName(CONFIG.PRINT_LOG_SHEET);
   if (!sh) {
     sh = ss.insertSheet(CONFIG.PRINT_LOG_SHEET);
@@ -482,75 +480,74 @@ function writePrintLog_(docs, o) {
   sh.getRange(2, 1, rows.length, head.length).setValues(rows).setBackground(null).setFontWeight('normal');
   sh.getRange(2, 1, rows.length, 1).setNumberFormat('yyyy-mm-dd hh:mm');
   sh.getRange(2, 2, rows.length, 1).setRichTextValues(docs.map(d =>
-    [SpreadsheetApp.newRichTextValue().setText(d.title).setLinkUrl(d.url).build()]));
+    [SpreadsheetApp.newRichTextValue().setText(d.title + '.docx').setLinkUrl(d.download).build()]));
 }
 
-/** Avery 5160 Doc: one table (label | gap | label | gap | label), 72pt rows, no borders. */
-function buildAveryDoc_(title, labels, o) {
-  const A = AVERY_5160;
-  const cells = layoutCells(labels, o.start, A.COLS);           // [[lines|null x3], ...]
-  const doc = DocumentApp.create(title);
-  const body = doc.getBody();
-  body.setPageWidth(612).setPageHeight(792)
-      .setMarginTop(A.MARGIN_TOP).setMarginBottom(A.MARGIN_BOTTOM)
-      .setMarginLeft(A.MARGIN_SIDE).setMarginRight(A.MARGIN_SIDE);
-  // Dec 16, 2026: one 10-row table PER PAGE + page break (was one long table: rows grew >1" in Docs → 9 rows/page, labels drifted).
-  const va = DocumentApp.VerticalAlignment[o.align] || DocumentApp.VerticalAlignment.BOTTOM;
-  for (let p = 0; p * A.ROWS < cells.length; p++) {
-    const grid = cells.slice(p * A.ROWS, (p + 1) * A.ROWS).map(r => [r[0], null, r[1], null, r[2]].map(x => x ? x.join('\n') : ''));
-    if (p > 0) body.appendPageBreak();
-    const table = p === 0 ? body.insertTable(0, grid) : body.appendTable(grid);
-    formatAveryTable_(table, o, va);
-  }
-  // Every body-level paragraph (Docs' empty one after each table, page-break holders) → 1pt so none adds height.
-  for (let k = 0; k < body.getNumChildren(); k++) {
-    const el = body.getChild(k);
-    if (el.getType() === DocumentApp.ElementType.PARAGRAPH) el.asParagraph().setAttributes(tinyAttrs_());
-  }
-  const out = { id: doc.getId(), url: doc.getUrl() };
-  doc.saveAndClose();
-  return out;
-}
-
-/** Column widths, borders, 1" rows, NO top/bottom cell padding (Dec 16, 2026: padding likely added to row height). */
-function formatAveryTable_(table, o, va) {
-  const A = AVERY_5160;
-  if (o.outline) table.setBorderWidth(0.5).setBorderColor('#9e9e9e');   // prints too (Docs has no non-printing gridlines)
-  else table.setBorderWidth(0);
-  [A.LABEL_W, A.GAP_W, A.LABEL_W, A.GAP_W, A.LABEL_W].forEach((w, i) => table.setColumnWidth(i, w));
-  for (let r = 0; r < table.getNumRows(); r++) {
-    const row = table.getRow(r);
-    row.setMinimumHeight(A.LABEL_H);
-    for (let c = 0; c < 5; c++) {
-      const cell = row.getCell(c);
-      const isGap = c % 2 === 1;
-      cell.setPaddingTop(0).setPaddingBottom(0)
-          .setPaddingLeft(isGap ? 0 : A.PAD_SIDE).setPaddingRight(isGap ? 0 : 2)
-          .setVerticalAlignment(va);
-      const n = cell.getNumChildren();
-      for (let k = 0; k < n; k++) {
-        const p = cell.getChild(k);
-        if (p.getType() !== DocumentApp.ElementType.PARAGRAPH) continue;
-        const para = p.asParagraph();
-        if (!para.getText()) { para.setAttributes(tinyAttrs_()); continue; }
-        // small gap above/below text instead of cell padding (stays inside the 1" row)
-        para.setSpacingBefore(k === 0 && va === DocumentApp.VerticalAlignment.TOP ? 4 : 0)
-            .setSpacingAfter(k === n - 1 && va === DocumentApp.VerticalAlignment.BOTTOM ? 4 : 0).setLineSpacing(1);
-        para.editAsText().setFontFamily('Arial').setFontSize(o.font).setBold(!!o.bold);
-      }
-    }
-  }
-}
-function tinyAttrs_() {
-  const a = {};
-  a[DocumentApp.Attribute.FONT_SIZE] = 1;
-  a[DocumentApp.Attribute.SPACING_AFTER] = 0;
-  a[DocumentApp.Attribute.SPACING_BEFORE] = 0;
-  a[DocumentApp.Attribute.LINE_SPACING] = 1;
-  return a;
+/**
+ * Dec 16, 2026: output switched Google Doc → Word .docx (user: Google Docs layout didn't fit 5160).
+ * Same result as Word: Mailings > Labels > Avery US Letter 5160 > mail merge > Finish & Merge.
+ * Rows are EXACTLY 1" (Word hRule=exact) → always 10 rows x 3 per page. Returns {id, url, download}.
+ */
+function buildAveryDocx_(title, labels, o, folder) {
+  const parts = averyDocxParts(labels, o);
+  const blobs = Object.keys(parts).map(n => Utilities.newBlob(parts[n], 'application/xml', n));
+  const docx = Utilities.zip(blobs, title + '.docx')
+    .setContentType('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+  const f = folder ? folder.createFile(docx) : DriveApp.createFile(docx);
+  return { id: f.getId(), url: f.getUrl(), download: 'https://drive.google.com/uc?export=download&id=' + f.getId() };
 }
 
 // ===== CORE (pure; no Sheets calls — testable) =====
+
+/**
+ * .docx files (as strings) for Avery 5160. Twips (1/1440"): label 2.625" = 3780, gap 0.125" = 180, row 1" = 1440,
+ * top margin 0.5" = 720, side 0.1875" = 270 → 270 + 3*3780 + 2*180 + 270 = 12240 = 8.5".
+ * o = {start, font (pt), bold, align: BOTTOM|CENTER|TOP, outline}. labels = [[line, ...], ...].
+ */
+function averyDocxParts(labels, o) {
+  const T = { LABEL: 3780, GAP: 180, ROW: 1440, TOP: 720, SIDE: 270, INDENT: 115 };   // INDENT 0.08" = "indent all fields a little"
+  const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const va = { BOTTOM: 'bottom', CENTER: 'center', TOP: 'top' }[o.align] || 'bottom';
+  const sz = Math.round((o.font || 10) * 2);
+  const rpr = '<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>' + (o.bold ? '<w:b/>' : '') +
+              '<w:sz w:val="' + sz + '"/><w:szCs w:val="' + sz + '"/></w:rPr>';
+  const para = (text, last) => '<w:p><w:pPr><w:spacing w:before="0" w:after="' + (last && va === 'bottom' ? 80 : 0) +
+    '" w:line="240" w:lineRule="auto"/><w:ind w:left="' + T.INDENT + '" w:right="72"/>' + rpr + '</w:pPr>' +
+    (text ? '<w:r>' + rpr + '<w:t xml:space="preserve">' + esc(text) + '</w:t></w:r>' : '') + '</w:p>';
+  const cell = (w, lines) => '<w:tc><w:tcPr><w:tcW w:w="' + w + '" w:type="dxa"/><w:vAlign w:val="' + va + '"/></w:tcPr>' +
+    (lines && lines.length ? lines.map((t, i) => para(t, i === lines.length - 1)).join('') : '<w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr></w:p>') + '</w:tc>';
+  const gap = '<w:tc><w:tcPr><w:tcW w:w="' + T.GAP + '" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr></w:p></w:tc>';
+  const rows = layoutCells(labels, o.start || 1, 3).map(r =>
+    '<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="' + T.ROW + '" w:hRule="exact"/></w:trPr>' +
+    cell(T.LABEL, r[0]) + gap + cell(T.LABEL, r[1]) + gap + cell(T.LABEL, r[2]) + '</w:tr>').join('');
+  const b = o.outline ? 'single" w:sz="4" w:space="0" w:color="9E9E9E' : 'nil';
+  const borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(k => '<w:' + k + ' w:val="' + b + '"/>').join('');
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const doc = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ' + W + '><w:body>' +
+    '<w:tbl><w:tblPr><w:tblW w:w="' + (3 * T.LABEL + 2 * T.GAP) + '" w:type="dxa"/><w:tblLayout w:type="fixed"/>' +
+    '<w:tblBorders>' + borders + '</w:tblBorders><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/>' +
+    '<w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0000"/></w:tblPr>' +
+    '<w:tblGrid><w:gridCol w:w="' + T.LABEL + '"/><w:gridCol w:w="' + T.GAP + '"/><w:gridCol w:w="' + T.LABEL + '"/>' +
+    '<w:gridCol w:w="' + T.GAP + '"/><w:gridCol w:w="' + T.LABEL + '"/></w:tblGrid>' + rows + '</w:tbl>' +
+    '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>' +   // Word needs a paragraph after a table; 1pt
+    '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="' + T.TOP + '" w:right="' + T.SIDE + '" w:bottom="0" w:left="' + T.SIDE +
+    '" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr></w:body></w:document>';
+  return {
+    '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    '_rels/.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+    'word/document.xml': doc,
+  };
+}
+
+/** "Washington" / "washington" / "WA" → "WA"; unknown values kept as typed. */
+function stateAbbr(s) {
+  const t = String(s || '').trim(), u = t.toUpperCase();
+  if (STATE_ABBR[u]) return STATE_ABBR[u];
+  return /^[A-Z]{2}$/.test(u) ? u : t;
+}
 
 const STATE_ABBR = { ALABAMA: 'AL', ALASKA: 'AK', ARIZONA: 'AZ', ARKANSAS: 'AR', CALIFORNIA: 'CA', COLORADO: 'CO',
   CONNECTICUT: 'CT', DELAWARE: 'DE', 'DISTRICT OF COLUMBIA': 'DC', FLORIDA: 'FL', GEORGIA: 'GA', HAWAII: 'HI', IDAHO: 'ID',
@@ -567,7 +564,7 @@ function labelLines(x) {
   if (x.name) lines.push(x.name);
   const street = [x.addr1, x.addr2].filter(Boolean).join(' ');
   if (street.length <= 34 || !x.addr2) lines.push(street); else { lines.push(x.addr1); lines.push(x.addr2); }
-  const st = STATE_ABBR[String(x.state || '').trim().toUpperCase()] || String(x.state || '').trim();
+  const st = stateAbbr(x.state);
   const zip = x.zip ? formatZip(x.zip) : '';
   lines.push([x.city ? x.city + ',' : '', st, zip].filter(Boolean).join(' '));
   return lines.filter(Boolean);
@@ -1219,4 +1216,4 @@ function writeSheet_(ss, name, header, rows) {
 }
 
 // Node test hook (ignored by Apps Script)
-if (typeof module !== 'undefined') module.exports = { branchFor, returnBatches, agentKey_, labelLines, layoutCells, STATE_ABBR, AVERY_5160, agentsOf, splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
+if (typeof module !== 'undefined') module.exports = { stateAbbr, averyDocxParts, branchFor, returnBatches, agentKey_, labelLines, layoutCells, STATE_ABBR, AVERY_5160, agentsOf, splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };

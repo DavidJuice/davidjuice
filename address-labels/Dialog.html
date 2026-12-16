@@ -125,10 +125,10 @@
   </div>
 </div>
 
-<!-- PRINT: Avery 5160 Google Doc from the Labels tab -->
+<!-- PRINT: Avery 5160 Word (.docx) from the Labels tab -->
 <div id="stepPrint" class="step">
   <h3>Print labels — Avery 5160 (30 per sheet)</h3>
-  <p class="muted" style="margin-top:0">Reads the current "Labels" tab. Creates a Google Doc in the same Drive folder as this spreadsheet.</p>
+  <p class="muted" style="margin-top:0">Reads the current "Labels" tab. Creates Word (.docx) label files in the same Drive folder as this spreadsheet — same result as Word's Mailings › Labels › Avery 5160 mail merge.</p>
   <div class="box">
     <b>Which labels</b>
     <div style="margin-top:4px"><label><input type="radio" name="pm" value="all" checked onchange="pUi()"> All labels (<span id="pTotal">0</span>)</label></div>
@@ -152,7 +152,7 @@
       <label><input type="checkbox" id="pBold"> Bold</label>
     </div>
     <div style="margin-top:6px"><label><input type="checkbox" id="pOutline"> Show label outlines</label>
-      <span class="muted">— like Word's "View Gridlines", but these PRINT (Google Docs has no hidden gridlines). Use for a plain-paper test print, then re-create without.</span></div>
+      <span class="muted">— these PRINT. Usually leave off and use Word's Table Layout › View Gridlines (doesn't print).</span></div>
     <div class="muted" style="margin-top:4px">Start at # = skip used labels on a partial sheet (1 = top-left, numbered left→right, top→bottom; first Doc only). Print at 100% / "Actual size".</div>
   </div>
   <div class="box">
@@ -165,7 +165,7 @@
     <button id="pBack" onclick="go('step3')">← Back</button>
     <span style="flex:1"></span>
     <span id="pCount" class="muted"></span>
-    <button id="pGo" class="primary" onclick="doPrint()">Create Google Doc</button>
+    <button id="pGo" class="primary" onclick="doPrint()">Create Word labels</button>
   </div>
   <div id="docs"></div>
 </div>
@@ -433,13 +433,14 @@ function doPrint() {
   var opts = { mode: pMode(), agents: pAgentsSel(), perAgentDoc: $('pPerDoc').checked, perOffice: $('pOffice').checked,
     align: $('pAlign').value, startAt: $('pStart').value, fontSize: $('pFont').value, outline: $('pOutline').checked, bold: $('pBold').checked, returnLabels: $('pRet').checked };
   $('pGo').disabled = true; $('docs').innerHTML = '';
-  busy('Creating Google Doc… (large lists can take a minute)');
+  busy('Creating Word files… (large lists can take a minute)');
   google.script.run.withSuccessHandler(function (res) {
     var docs = res.docs;
     $('pGo').disabled = false; msg(res.unmatched.length ? 'No branch address → no return labels for: ' + esc(res.unmatched.join(', ')) : '', res.unmatched.length ? 'err' : '');
-    $('docs').innerHTML = '<p class="ok">Created ' + docs.length + ' Doc(s):</p><ul>' + docs.map(function (d) {
-      return '<li><a href="' + esc(d.url) + '" target="_blank">' + esc(d.title) + '</a> — ' + d.count + ' label(s)</li>';
-    }).join('') + '</ul><p class="muted">Links also saved in the "Printed Labels" tab. In Docs: File → Print → Scale 100% (Actual size), margins Default. Test on plain paper behind a 5160 sheet first.</p>';
+    $('docs').innerHTML = '<p class="ok">Created ' + docs.length + ' Word file(s):</p><ul>' + docs.map(function (d) {
+      return '<li><a href="' + esc(d.download) + '" target="_blank">⬇ ' + esc(d.title) + '.docx</a> — ' + d.count + ' label(s)' +
+        ' · <a href="' + esc(d.url) + '" target="_blank">view in Drive</a></li>';
+    }).join('') + '</ul><p class="muted">Links also saved in the "Printed Labels" tab. Open the downloaded file in Word → File › Print → Actual size / 100%, Letter. Test on plain paper behind a 5160 sheet first.</p>';
   }).withFailureHandler(function (e) { $('pGo').disabled = false; fail(e); }).printLabels(opts);
 }
 if (MODE === 'print') { $('pBack').classList.add('hide'); go('stepPrint'); openPrint(); }
