@@ -437,6 +437,17 @@ function pRetUi(m) {
   $('pRetInfo').innerHTML = (parts.length ? 'Return labels → ' + parts.join(' · ') : '') +
     (miss.length ? '<div class="err">No branch address (no return labels): ' + miss.join(', ') + ' — add to CONFIG.BRANCHES in Code.gs.</div>' : '');
 }
+var DOCS = [];
+// Dec 17, 2026: download straight from the dialog (Drive download links gave 403 with several Google accounts).
+function dl(i) {
+  var d = DOCS[i], bin = atob(d.b64), bytes = new Uint8Array(bin.length);
+  for (var k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+  var url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
+  var a = document.createElement('a'); a.href = url; a.download = d.title.replace(/[^\w .()#&,-]+/g, '-') + '.docx';   // non-ASCII (e.g. –) → browser names file "download"
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+}
+function dlAll() { DOCS.forEach(function (d, i) { setTimeout(function () { dl(i); }, i * 700); }); }
 function doPrint() {
   var opts = { mode: pMode(), agents: pAgentsSel(), perAgentDoc: $('pPerDoc').checked, perOffice: $('pOffice').checked,
     align: $('pAlign').value, startAt: $('pStart').value, fontSize: $('pFont').value, outline: $('pOutline').checked, bold: $('pBold').checked, returnLabels: $('pRet').checked };
@@ -445,10 +456,12 @@ function doPrint() {
   google.script.run.withSuccessHandler(function (res) {
     var docs = res.docs;
     $('pGo').disabled = false; msg(res.unmatched.length ? 'No branch address → no return labels for: ' + esc(res.unmatched.join(', ')) : '', res.unmatched.length ? 'err' : '');
-    $('docs').innerHTML = '<p class="ok">Created ' + docs.length + ' Word file(s):</p><ul>' + docs.map(function (d) {
-      return '<li><a href="' + esc(d.download) + '" target="_blank">⬇ ' + esc(d.title) + '.docx</a> — ' + d.count + ' label(s)' +
+    DOCS = docs;
+    $('docs').innerHTML = '<p class="ok">Created ' + docs.length + ' Word file(s):</p>' +
+      (docs.length > 1 ? '<button onclick="dlAll()">⬇ Download all (' + docs.length + ')</button>' : '') + '<ul>' + docs.map(function (d, i) {
+      return '<li><button onclick="dl(' + i + ')">⬇ Download</button> ' + esc(d.title) + '.docx — ' + d.count + ' label(s)' +
         ' · <a href="' + esc(d.url) + '" target="_blank">view in Drive</a></li>';
-    }).join('') + '</ul><p class="muted">Links also saved in the "Printed Labels" tab. Open the downloaded file in Word → File › Print → Actual size / 100%, Letter. Test on plain paper behind a 5160 sheet first.</p>';
+    }).join('') + '</ul><p class="muted">Files are also saved in Drive (same folder as this sheet) and listed in the "Printed Labels" tab. Open in Word → File › Print → Actual size / 100%, Letter. Test on plain paper behind a 5160 sheet first.</p>';
   }).withFailureHandler(function (e) { $('pGo').disabled = false; fail(e); }).printLabels(opts);
 }
 if (MODE === 'print') { $('pBack').classList.add('hide'); go('stepPrint'); openPrint(); }

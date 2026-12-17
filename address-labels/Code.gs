@@ -466,14 +466,14 @@ function printLabels(opts) {
     const by = {}, NONE = 'No office';
     pick.forEach(x => { const b = branchFor(primary(x), CONFIG), k = b ? b.name : NONE; (by[k] = by[k] || []).push(x); });
     (CONFIG.BRANCHES || []).map(b => b.name).concat(NONE).filter(k => by[k])
-      .forEach(k => batches.push({ title: 'Labels 5160 – ' + k + ' – ' + stamp, items: by[k], office: k }));
+      .forEach(k => batches.push({ title: 'Labels 5160 - ' + k + ' - ' + stamp, items: by[k], office: k }));
   } else if (opts.mode === 'agent' && opts.perAgentDoc) {
     const by = {};
     pick.forEach(x => { (by[primary(x)] = by[primary(x)] || []).push(x); });
-    Object.keys(by).sort().forEach(a => batches.push({ title: 'Labels 5160 – ' + a + ' – ' + stamp, items: by[a] }));
+    Object.keys(by).sort().forEach(a => batches.push({ title: 'Labels 5160 - ' + a + ' - ' + stamp, items: by[a] }));
   } else {
-    batches.push({ title: 'Labels 5160 – ' + (opts.mode === 'agent' ? (opts.agents || []).join(' / ').slice(0, 60)
-                                              : opts.mode === 'checked' ? 'selected' : 'all') + ' – ' + stamp, items: pick });
+    batches.push({ title: 'Labels 5160 - ' + (opts.mode === 'agent' ? (opts.agents || []).join(' / ').slice(0, 60)
+                                              : opts.mode === 'checked' ? 'selected' : 'all') + ' - ' + stamp, items: pick });
   }
   const folder = (() => { try { return DriveApp.getFileById(SpreadsheetApp.getActiveSpreadsheet().getId()).getParents().next(); } catch (e) { return null; } })();   // .docx saved next to this sheet
   const align = opts.align || 'BOTTOM', outline = !!opts.outline, bold = opts.bold === true;   // Dec 15, 2026: bold off by default (user)
@@ -481,14 +481,14 @@ function printLabels(opts) {
     const st = i === 0 ? start : 1;
     const doc = buildAveryDocx_(b.title, b.items.map(labelLines), { start: st, font, align, outline, bold }, folder);
     const agents = uniq_(b.items.map(primary)).join(' / ');
-    return { title: b.title, url: doc.url, download: doc.download, count: b.items.length, agents, start: st, office: b.office || '' };
+    return { title: b.title, url: doc.url, b64: doc.b64, count: b.items.length, agents, start: st, office: b.office || '' };
   });
   if (opts.returnLabels) {   // Dec 15, 2026: company return labels, separate Doc per branch, always start at label 1
     const rb = returnBatches(pick, CONFIG);
     rb.batches.forEach(x => {
-      const title = 'Return labels 5160 – ' + x.branch.name + ' – ' + stamp;
+      const title = 'Return labels 5160 - ' + x.branch.name + ' - ' + stamp;
       const doc = buildAveryDocx_(title, Array(x.count).fill(x.branch.lines), { start: 1, font: CONFIG.RETURN_FONT, align, outline, bold }, folder);
-      const r = { title, url: doc.url, download: doc.download, count: x.count, agents: x.agents.join(' / '), start: 1, ret: true, office: x.branch.name };
+      const r = { title, url: doc.url, b64: doc.b64, count: x.count, agents: x.agents.join(' / '), start: 1, ret: true, office: x.branch.name };
       const at = out.map(d => d.office).lastIndexOf(x.branch.name);   // per office: client Doc then its return Doc
       if (at >= 0) out.splice(at + 1, 0, r); else out.push(r);
     });
@@ -501,7 +501,7 @@ function printLabels(opts) {
 /** "Printed Labels" tab: one row per Doc, newest on top, Doc title links to the Doc. */
 function writePrintLog_(docs, o) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const head = ['Created', 'Word file (click to download)', 'Labels', 'Sheets', 'Which', 'Agent(s)', 'Text position', 'Start at #', 'Font', 'Outlines'];
+  const head = ['Created', 'Word file (click → Drive → Download)', 'Labels', 'Sheets', 'Which', 'Agent(s)', 'Text position', 'Start at #', 'Font', 'Outlines'];
   let sh = ss.getSheetByName(CONFIG.PRINT_LOG_SHEET);
   if (!sh) {
     sh = ss.insertSheet(CONFIG.PRINT_LOG_SHEET);
@@ -518,13 +518,13 @@ function writePrintLog_(docs, o) {
   sh.getRange(2, 1, rows.length, head.length).setValues(rows).setBackground(null).setFontWeight('normal');
   sh.getRange(2, 1, rows.length, 1).setNumberFormat('yyyy-mm-dd hh:mm');
   sh.getRange(2, 2, rows.length, 1).setRichTextValues(docs.map(d =>
-    [SpreadsheetApp.newRichTextValue().setText(d.title + '.docx').setLinkUrl(d.download).build()]));
+    [SpreadsheetApp.newRichTextValue().setText(d.title + '.docx').setLinkUrl(d.url).build()]));
 }
 
 /**
  * Dec 16, 2026: output switched Google Doc → Word .docx (user: Google Docs layout didn't fit 5160).
  * Same result as Word: Mailings > Labels > Avery US Letter 5160 > mail merge > Finish & Merge.
- * Rows are EXACTLY 1" (Word hRule=exact) → always 10 rows x 3 per page. Returns {id, url, download}.
+ * Rows are EXACTLY 1" (Word hRule=exact) → always 10 rows x 3 per page. Returns {id, url, b64}.
  */
 function buildAveryDocx_(title, labels, o, folder) {
   const parts = averyDocxParts(labels, o);
@@ -532,7 +532,9 @@ function buildAveryDocx_(title, labels, o, folder) {
   const docx = Utilities.zip(blobs, title + '.docx')
     .setContentType('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
   const f = folder ? folder.createFile(docx) : DriveApp.createFile(docx);
-  return { id: f.getId(), url: f.getUrl(), download: 'https://drive.google.com/uc?export=download&id=' + f.getId() };
+  // Dec 17, 2026: uc?export=download link gave "403" (user; likely several Google accounts signed in) →
+  // dialog downloads the file itself from b64; sheet links go to the Drive file page.
+  return { id: f.getId(), url: f.getUrl(), b64: Utilities.base64Encode(docx.getBytes()) };
 }
 
 // ===== CORE (pure; no Sheets calls — testable) =====
