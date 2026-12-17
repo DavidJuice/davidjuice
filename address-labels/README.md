@@ -16,6 +16,8 @@ AgencyBloc report → 1 label row per household, names combined, filtered by age
    - Policy report has no Individual ID → people matched by First + Last + DOB (middle initial must agree when both have one), then First + Last + phone (policy: Cell/Home/Business Phone; relationship: Cellular/Home/Business Phone Number). Every relationship type counts.
    - Deceased: NEVER labeled (no option). Caught by Relationship report Deceased Date, or policy Status / Policy Status / Policy Holder Status / Type = "Deceased"/"Died". All rows of that person excluded → Review tab.
    - Skipped → everyone at same address shares a label (old behavior).
+   - Report loaded → choose on filter step: **Separate labels unless related** (default) or **1 label per address (ignore relationships)** — 2nd option still uses the report to exclude deceased.
+- Names: no middle name / initial ("David M Ju" → "David Ju"); `CONFIG.INCLUDE_MIDDLE` = true to bring back.
 3. Age (needs Date of Birth column): Under / Equal to / Over [age], Between [age]–[age] (inclusive), Turning [65] within [N] months. Age as of today; rows w/o valid DOB excluded when age filter on.
    Filters: Agent Name, Coverage Type, Policy Status, Type, Status (checkbox lists w/ counts; AND across filters, OR within). Live row count.
 4. **Build Labels** → Labels + Review tabs written.

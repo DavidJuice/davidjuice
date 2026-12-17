@@ -86,6 +86,11 @@
   <div id="relBar">
     <span id="relText"></span>
     <a onclick="go('stepRel')">change</a>
+    <div id="groupBox" class="hide" style="width:100%;border-top:1px solid #eee;padding-top:6px">
+      <b>Same address, different people:</b>
+      <label style="margin-left:8px"><input type="radio" name="grp" value="rel" checked> Separate labels unless related</label>
+      <label style="margin-left:8px"><input type="radio" name="grp" value="address"> 1 label per address (ignore relationships)</label>
+    </div>
   </div>
   <div id="ageBox">
     <div class="line">
@@ -290,9 +295,10 @@ dropZone('drop2', 'file2', function (rows) {
 function skipRel() { REL = { use: false, info: null }; showFilters(DATA); }
 function useRelTab() { REL = { use: true, info: DATA.rel }; showFilters(DATA); }
 function relUi() {
+  $('groupBox').classList.toggle('hide', !REL.use);
   $('relText').innerHTML = REL.use
-    ? '<b>Relationship report: used</b> (' + REL.info.rows + ' rows, ' + REL.info.links + ' relationships' +
-      (REL.info.deceased ? ', ' + REL.info.deceased + ' deceased' : '') + ') — same address shares a label only if related.'
+    ? '<b>Relationship report: loaded</b> (' + REL.info.rows + ' rows, ' + REL.info.links + ' relationships' +
+      (REL.info.deceased ? ', ' + REL.info.deceased + ' deceased' : '') + ').'
     : '<b>Relationship report: not used</b> — everyone at the same address shares a label.';
   $('relText').innerHTML += '<br><span class="muted">Deceased people are never labeled' + (REL.use
     ? ' (Deceased Date in Relationship report, or Status = Deceased).'
@@ -362,7 +368,7 @@ $('build').onclick = function () {
   });
   $('build').disabled = true;
   busy('Building labels…');
-  google.script.run.withSuccessHandler(showResult).withFailureHandler(function (e) { $('build').disabled = false; fail(e); }).buildLabelsFiltered(sel, ageSpec(), { useRel: REL.use });
+  google.script.run.withSuccessHandler(showResult).withFailureHandler(function (e) { $('build').disabled = false; fail(e); }).buildLabelsFiltered(sel, ageSpec(), { useRel: REL.use, group: REL.use ? document.querySelector('input[name=grp]:checked').value : 'address' });
 };
 
 // ---- Step 3: result ----
@@ -372,7 +378,8 @@ function showResult(r) {
     '<tr><td>Rows after filter</td><td><b>' + r.inputRows + '</b></td></tr>' +
     '<tr><td>Labels created</td><td><b>' + r.labels + '</b></td></tr>' +
     '<tr><td>Rows merged into a household</td><td>' + r.merged + '</td></tr>' +
-    (r.rel ? '<tr><td>Same address, no relationship → separate labels</td><td>' + r.rel.split + '</td></tr>' +
+    (r.rel && !r.rel.byRel ? '<tr><td>Grouping</td><td>1 label per address (relationships ignored; report used for deceased only)</td></tr>' : '') +
+    (r.rel && r.rel.byRel ? '<tr><td>Same address, no relationship → separate labels</td><td>' + r.rel.split + '</td></tr>' +
       '<tr><td>Rows matched to the Relationship report</td><td>' + r.rel.matched + ' of ' + r.inputRows + '</td></tr>' : '') +
     '<tr><td>Deceased — never labeled (see Review)</td><td>' + r.deceased + '</td></tr>' +
     '<tr><td>Skipped (no address)</td><td>' + r.skipped + '</td></tr>' +

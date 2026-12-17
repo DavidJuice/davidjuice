@@ -84,7 +84,7 @@ const CONFIG = {
   FALLBACK: {},   // optional column letters if a header is missing, e.g. { ZIP: 'Q' } (letters shift if columns move)
   POLICY_LINK_TEMPLATE: 'https://app.agencybloc.com/policies/{id}/detail',     // used when Policy ID exists
   LINK_TEMPLATE: 'https://app.agencybloc.com/individuals/{id}/detail',         // fallback: no Policy ID
-  INCLUDE_MIDDLE: true,       // "David M Ju" vs "David Ju"
+  INCLUDE_MIDDLE: false,      // Dec 17, 2026: no middle name/initial on labels (user). true = "David M Ju"
   MAX_PEOPLE: 5,              // more than this → highlight + note
   HIGHLIGHT_MAX: '#ffd966',   // yellow: > MAX_PEOPLE
   HIGHLIGHT_OTHER: '#fce5cd', // light orange: fuzzy match / city mismatch
@@ -203,7 +203,11 @@ function getFilterData() {
 }
 
 /** sel = {"Agent Name": ["Jane Doe", ...], ...}; a filter left out = no filter. */
-/** opts = {useRel: bool}. Deceased people are always excluded. */
+/**
+ * opts = {useRel: bool, group: 'rel' | 'address'}. Deceased people are always excluded.
+ * Dec 17, 2026: group 'address' = 1 label per address even when a Relationship report is loaded
+ * (report then only used to catch deceased). Default 'rel' = same address shares a label only if related.
+ */
 function buildLabelsFiltered(sel, age, opts) {
   opts = opts || {};
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -237,7 +241,8 @@ function buildLabelsFiltered(sel, age, opts) {
   // Deceased → never labeled (all rows of that person, even if only one row says so).
   const dec = splitDeceased(records);
   const deceased = dec.deceased, input = dec.alive;
-  const result = groupHouseholds(input, CONFIG, { useRel: !!rel });
+  const byRel = !!rel && opts.group !== 'address';
+  const result = groupHouseholds(input, CONFIG, { useRel: byRel });
   deceased.forEach(r => result.review.push(['Deceased (' + r._decWhy + ') — never labeled', r.name, r.addr1, r.addr2, r.city, r.state, r.zip, String(r.row)]));
   const labelsGid = (ss.getSheetByName(CONFIG.OUTPUT_SHEET) || ss.insertSheet(CONFIG.OUTPUT_SHEET)).getSheetId();
   const fx = writeFixes_(ss, result.labels, labelsGid);
@@ -253,7 +258,7 @@ function buildLabelsFiltered(sel, age, opts) {
     labels: result.labels.length,
     merged: input.length - result.labels.length - result.skipped,
     deceased: deceased.length,
-    rel: rel ? { links: rel.links, matched: rel.matched, people: input.length, split: result.relSplit } : null,
+    rel: rel ? { links: rel.links, matched: rel.matched, people: input.length, split: result.relSplit, byRel } : null,
     skipped: result.skipped,
     flagged: result.labels.filter(h => h.note).length,
     review: result.review.length,
@@ -825,7 +830,7 @@ function toPerson(r, cfg) {
   } else {
     const parts = (r.full || '').split(' ').filter(Boolean);
     last = parts.length > 1 ? parts.pop() : '';
-    given = parts.join(' ');
+    given = cfg.INCLUDE_MIDDLE ? parts.join(' ') : (parts[0] || '');   // "David M Ju" → "David Ju"
   }
   r.given = given;
   r.last = last;
