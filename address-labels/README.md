@@ -2,14 +2,26 @@
 
 AgencyBloc report → 1 label row per household, names combined, filtered by agent/coverage/status.
 
+## Menu: 📇 Client Lists (Dec 17, 2026; was "Label Tools")
+- 🏷️ Build Address Labels · 🖨️ Print Labels (Avery 5160) · 💬 Build Text Message List
+- Step 1 always: download the AgencyBloc **Policy** report, upload it. (Individual report: not supported yet — needs its header row.)
+- **Office** filter (all flows): from Agent Name via `CONFIG.BRANCHES` (computed in memory; Raw tab unchanged).
+
+## Text Message List
+- Same upload → Relationship report (optional; only to exclude deceased) → filters (Office, Agent, status, age).
+- **Text List** tab: First Name · Cell Phone (10 digits, numbers only) · Office · Agent Name. Sorted by office, then name.
+- No duplicate numbers: shared number → names combined ("Ann & Bob"); same person w/ several policies → once.
+- Only the Cell Phone column (not Home/Business). Missing cell → skipped (counted). Not 10 digits → **Text Review** tab.
+- Deceased never included.
+
 ## Setup (once)
 1. Google Sheet → Extensions > Apps Script.
 2. `Code.gs`: replace contents with `Code.gs` from here.
 3. `+` (Add file) > HTML → name it **Dialog** (exactly) → paste `Dialog.html`.
-4. Save → reload sheet → menu **Label Tools**. Approve permissions on first run.
+4. Save → reload sheet → menu **📇 Client Lists**. Approve permissions on first run.
 
 ## Each run
-1. **Label Tools > Build Labels**.
+1. **📇 Client Lists > 🏷️ Build Address Labels**.
 2. Drag & drop report (.csv/.xlsx/.xls) or click to choose. Or "Use data already in Raw tab".
 2b. Modal asks: **upload Relationship report?** (drop file / Skip / use existing "Relationships" tab).
    - Used → same address shares a label ONLY if people are connected by a relationship (chains: A–B, B–C → one label). Unrelated people at same address → separate labels, Note "no relationship on file".
@@ -33,7 +45,7 @@ Agent Name · Full Name · Address · Address 2 · City · State · Zip Code · 
 - Review tab: rows w/ no address (not labeled) or no name, with Raw row #.
 
 ## Print labels (Avery 5160)
-**Label Tools > Print Labels (Avery 5160)**, or "Print labels" button after Build. Reads the current Labels tab (edit/delete rows there first if needed).
+**📇 Client Lists > 🖨️ Print Labels (Avery 5160)**, or "Print labels" button after Build. Reads the current Labels tab (edit/delete rows there first if needed).
 - Which: All · By agent (tick agents; optional separate Doc per agent) · Only rows ticked in **Print?** column (pick individual addresses).
 - **Separate client Doc per office** (default on): client labels split by office via `CONFIG.BRANCHES`; agents w/o office → "No office" Doc. Order: office client Doc, then its return Doc.
 - Multi-agent label → counted under the first agent listed.

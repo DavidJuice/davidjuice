@@ -51,7 +51,8 @@
 
 <!-- STEP 1: upload -->
 <div id="step1" class="step active">
-  <h3>1. Upload AgencyBloc report</h3>
+  <h3>1. Download the <u>Policy</u> report from AgencyBloc, then upload it here</h3>
+  <p class="muted" style="margin-top:0">Use the AgencyBloc <b>Policy</b> report (.csv or .xlsx) — it has Agent Name, addresses and phone numbers.</p>
   <div id="drop">
     <div style="font-size:15px">Drag &amp; drop the report here</div>
     <div class="muted" style="margin:6px 0">or <b>click to choose a file</b> (.csv, .xlsx, .xls)</div>
@@ -66,7 +67,8 @@
 <!-- STEP 1b: relationship report (optional) -->
 <div id="stepRel" class="step">
   <h3>Also upload the Relationship report?</h3>
-  <p class="muted" style="margin-top:0">With it: people at the same address share a label <b>only if they have a relationship</b> in AgencyBloc
+  <p id="relWhyText" class="muted hide" style="margin-top:0">Used only to catch <b>deceased</b> clients (Deceased Date) so they never get a text. Recommended.</p>
+  <p id="relWhyLabels" class="muted" style="margin-top:0">With it: people at the same address share a label <b>only if they have a relationship</b> in AgencyBloc
     (matched by Individual ID, then name + DOB, then name + phone). Without it: everyone at the same address shares a label.</p>
   <div id="drop2">
     <div style="font-size:15px">Drag &amp; drop the Relationship report here</div>
@@ -74,7 +76,7 @@
     <input type="file" id="file2" accept=".csv,.xlsx,.xls,.tsv,.txt" hidden>
   </div>
   <div class="row">
-    <button onclick="skipRel()">Skip — combine by address only</button>
+    <button id="skipRelBtn" onclick="skipRel()">Skip — combine by address only</button>
     <button id="useRelTab" class="hide" onclick="useRelTab()"></button>
   </div>
 </div>
@@ -125,7 +127,7 @@
   <div class="row">
     <button onclick="go('step2')">← Change filters</button>
     <span style="flex:1"></span>
-    <button onclick="openPrint()">Print labels (Avery 5160) →</button>
+    <button id="toPrint" onclick="openPrint()">Print labels (Avery 5160) →</button>
     <button class="primary" onclick="google.script.host.close()">Close</button>
   </div>
 </div>
@@ -295,12 +297,12 @@ dropZone('drop2', 'file2', function (rows) {
 function skipRel() { REL = { use: false, info: null }; showFilters(DATA); }
 function useRelTab() { REL = { use: true, info: DATA.rel }; showFilters(DATA); }
 function relUi() {
-  $('groupBox').classList.toggle('hide', !REL.use);
+  $('groupBox').classList.toggle('hide', !REL.use || MODE === 'text');
   $('relText').innerHTML = REL.use
     ? '<b>Relationship report: loaded</b> (' + REL.info.rows + ' rows, ' + REL.info.links + ' relationships' +
       (REL.info.deceased ? ', ' + REL.info.deceased + ' deceased' : '') + ').'
-    : '<b>Relationship report: not used</b> — everyone at the same address shares a label.';
-  $('relText').innerHTML += '<br><span class="muted">Deceased people are never labeled' + (REL.use
+    : '<b>Relationship report: not used</b>' + (MODE === 'text' ? '.' : ' — everyone at the same address shares a label.');
+  $('relText').innerHTML += '<br><span class="muted">Deceased people are ' + (MODE === 'text' ? 'never on the text list' : 'never labeled') + (REL.use
     ? ' (Deceased Date in Relationship report, or Status = Deceased).'
     : ' — but without the Relationship report only a Status column saying "Deceased" can catch them.') + '</span>';
 }
@@ -367,11 +369,30 @@ $('build').onclick = function () {
     if (SEL[i].size < f.values.length) sel[f.label] = Array.from(SEL[i]);   // only send active filters
   });
   $('build').disabled = true;
+  if (MODE === 'text') {   // Dec 17, 2026: text message list
+    busy('Building text message list…');
+    google.script.run.withSuccessHandler(showTextResult).withFailureHandler(function (e) { $('build').disabled = false; fail(e); })
+      .buildTextList(sel, ageSpec(), { useRel: REL.use });
+    return;
+  }
   busy('Building labels…');
   google.script.run.withSuccessHandler(showResult).withFailureHandler(function (e) { $('build').disabled = false; fail(e); }).buildLabelsFiltered(sel, ageSpec(), { useRel: REL.use, group: REL.use ? document.querySelector('input[name=grp]:checked').value : 'address' });
 };
 
 // ---- Step 3: result ----
+function showTextResult(r) {
+  $('build').disabled = false;
+  $('summary').innerHTML = '<table class="sum">' +
+    '<tr><td>Rows after filter</td><td><b>' + r.inputRows + '</b></td></tr>' +
+    '<tr><td>Phone numbers in "Text List" (no duplicates)</td><td><b>' + r.numbers + '</b></td></tr>' +
+    '<tr><td>Numbers shared by 2+ people (names combined)</td><td>' + r.shared + '</td></tr>' +
+    (r.offices.length ? '<tr><td>By office</td><td>' + r.offices.map(function (o) { return esc(o.office) + ': ' + o.n; }).join(' · ') + '</td></tr>' : '') +
+    '<tr><td>No cell phone (skipped)</td><td>' + r.noCell + '</td></tr>' +
+    '<tr><td>Cell phone not 10 digits (see "Text Review" tab)</td><td>' + (r.invalid ? '<b class="err">' + r.invalid + '</b>' : 0) + '</td></tr>' +
+    '<tr><td>Deceased — excluded</td><td>' + r.deceased + '</td></tr></table>';
+  msg('Text list written to the "Text List" tab.', 'ok');
+  go('step3');
+}
 function showResult(r) {
   $('build').disabled = false;
   $('summary').innerHTML = '<table class="sum">' +
@@ -463,6 +484,12 @@ function doPrint() {
         ' · <a href="' + esc(d.url) + '" target="_blank">view in Drive</a></li>';
     }).join('') + '</ul><p class="muted">Files are also saved in Drive (same folder as this sheet) and listed in the "Printed Labels" tab. Open in Word → File › Print → Actual size / 100%, Letter. Test on plain paper behind a 5160 sheet first.</p>';
   }).withFailureHandler(function (e) { $('pGo').disabled = false; fail(e); }).printLabels(opts);
+}
+if (MODE === 'text') {
+  $('build').textContent = 'Build Text List';
+  $('toPrint').classList.add('hide');
+  $('relWhyText').classList.remove('hide'); $('relWhyLabels').classList.add('hide');
+  $('skipRelBtn').textContent = 'Skip (deceased caught only by Status column)';
 }
 if (MODE === 'print') { $('pBack').classList.add('hide'); go('stepPrint'); openPrint(); }
 </script>

@@ -4,7 +4,7 @@
  * Project files (Apps Script): Code.gs + Dialog.html
  *
  * Workflow:
- *   1. Menu: Label Tools > Build Labels → dialog opens.
+ *   1. Menu: 📇 Client Lists > 🏷️ Build Address Labels → dialog opens.
  *   2. Drag & drop / choose the AgencyBloc report (.csv / .xlsx / .xls), or use the data already in "Raw".
  *   3. Pick filters (Agent Name, Coverage Type, Policy Status, Type, Status) → Build Labels.
  *   4. "Labels" = 1 row per household, names combined, flagged rows highlighted + Note,
@@ -57,7 +57,11 @@ const CONFIG = {
     STATE:  ['State'],
     AGENT:  ['Agent Name'],
     DOB:    ['Date of Birth', 'DOB', 'Birth Date', 'Birthdate'],
+    CELL:   ['Cell Phone', 'Cellular Phone', 'Cellular Phone Number', 'Mobile Phone', 'Mobile', 'Cell'],   // Dec 17, 2026: text list
   },
+  TEXT_SHEET: 'Text List',          // Dec 17, 2026: 1 row per cell number (no duplicates)
+  TEXT_REVIEW_SHEET: 'Text Review', // cell numbers that aren't 10 digits
+  OFFICE_FILTER: 'Office',          // virtual column (from Agent Name via BRANCHES), added in memory by readRaw_; Raw tab unchanged
   // Deceased: NEVER labeled. Policy-report columns checked for a "Deceased" value (plus Relationship report Deceased Date).
   DECEASED_STATUS_COLS: ['Status', 'Policy Status', 'Policy Holder Status', 'Type'],
   DECEASED_RE: /\b(deceased|died)\b/i,
@@ -80,7 +84,7 @@ const CONFIG = {
     R_DOB:    ['Relationship - DOB'],
   },
   // Filters shown in the dialog (exact header names; missing ones are hidden).
-  FILTERS: ['Agent Name', 'Coverage Type', 'Policy Status', 'Type', 'Status'],
+  FILTERS: ['Office', 'Agent Name', 'Coverage Type', 'Policy Status', 'Type', 'Status'],   // Dec 17, 2026: + Office
   FALLBACK: {},   // optional column letters if a header is missing, e.g. { ZIP: 'Q' } (letters shift if columns move)
   POLICY_LINK_TEMPLATE: 'https://app.agencybloc.com/policies/{id}/detail',     // used when Policy ID exists
   LINK_TEMPLATE: 'https://app.agencybloc.com/individuals/{id}/detail',         // fallback: no Policy ID
@@ -98,11 +102,14 @@ const BLANK = '(blank)';
 // ===== MENU =====
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('Label Tools')
-    .addItem('Build Labels', 'showBuildDialog')
-    .addItem('Print Labels (Avery 5160)', 'showPrintDialog')
+    .createMenu('📇 Client Lists')   // Dec 17, 2026: was "Label Tools" (user: labels + text list)
+    .addItem('🏷️ Build Address Labels', 'showBuildDialog')
+    .addItem('🖨️ Print Labels (Avery 5160)', 'showPrintDialog')
+    .addSeparator()
+    .addItem('💬 Build Text Message List', 'showTextDialog')
     .addToUi();
 }
+function showTextDialog() { openDialog_('text', 'Build Text Message List'); }
 
 function showBuildDialog() { openDialog_('build', 'Build Address Labels'); }
 function showPrintDialog() { openDialog_('print', 'Print Labels (Avery 5160)'); }
@@ -208,9 +215,11 @@ function getFilterData() {
  * Dec 17, 2026: group 'address' = 1 label per address even when a Relationship report is loaded
  * (report then only used to catch deceased). Default 'rel' = same address shares a label only if related.
  */
-function buildLabelsFiltered(sel, age, opts) {
-  opts = opts || {};
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+/**
+ * Dec 17, 2026: shared by Build Labels + Build Text List. Raw rows → filtered person records
+ * (+ Relationship report applied when opts.useRel: _fam groups and Deceased Date).
+ */
+function readRecords_(sel, age, opts) {
   const all = readRaw_();
   const header = all[0];
   const cols = resolveColumns(header, CONFIG);
@@ -219,25 +228,50 @@ function buildLabelsFiltered(sel, age, opts) {
   const get = (r, k) => cols[k] == null ? '' : clean_(r[cols[k]]);
   const normH = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const phoneCols = uniq_(CONFIG.PHONES.map(a => String(header.map(normH).indexOf(normH(a))))).map(Number).filter(i => i >= 0);
-
   const decCols = uniq_(CONFIG.DECEASED_STATUS_COLS.map(a => String(header.map(normH).indexOf(normH(a))))).map(Number).filter(i => i >= 0);
-
   const records = kept.map(x => ({
     row: x.i + 2, id: get(x.r, 'ID'), policyId: get(x.r, 'POLICY'),
     first: get(x.r, 'FIRST'), middle: get(x.r, 'MIDDLE'), last: get(x.r, 'LAST'), full: get(x.r, 'FULL'),
     addr1: get(x.r, 'ADDR1'), addr2: get(x.r, 'ADDR2'),
     zip: get(x.r, 'ZIP'), city: get(x.r, 'CITY'), state: get(x.r, 'STATE'),
-    agent: get(x.r, 'AGENT'),
+    agent: get(x.r, 'AGENT'), cell: get(x.r, 'CELL'),
     dob: get(x.r, 'DOB'), phones: phoneCols.map(i => clean_(x.r[i])),
     _statusDeceased: decCols.some(i => CONFIG.DECEASED_RE.test(String(x.r[i] || ''))),
   })).map(r => toPerson(r, CONFIG))
     .filter(r => r.name || r.addr1 || r.addr2);
-
   let rel = null;
-  if (opts.useRel) {
+  if (opts && opts.useRel) {
     rel = buildRelGraph(readRel_(), CONFIG);
     rel.matched = applyRelationships(records, rel).matched;
   }
+  return { records, rel, cols };
+}
+
+/**
+ * Dec 17, 2026: Build Text Message List. 1 row per cell number: First Name(s) · Cell (10 digits) · Office · Agent.
+ * Deceased excluded (Status column, + Relationship report Deceased Date when loaded). Filters/office via sel.
+ */
+function buildTextList(sel, age, opts) {
+  opts = opts || {};
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const { records, cols } = readRecords_(sel, age, opts);
+  if (cols.CELL == null) throw new Error('No cell phone column found (looked for: ' + CONFIG.HEADERS.CELL.join(', ') + ').');
+  const dec = splitDeceased(records);
+  const t = textList(dec.alive, CONFIG);
+  const sh = writeSheet_(ss, CONFIG.TEXT_SHEET, ['First Name', 'Cell Phone', 'Office', 'Agent Name'], t.rows);
+  const old = ss.getSheetByName(CONFIG.TEXT_REVIEW_SHEET);
+  if (t.review.length) writeSheet_(ss, CONFIG.TEXT_REVIEW_SHEET, ['Name', 'Cell Phone (as in report)', 'Problem', 'Raw row'], t.review);
+  else if (old) ss.deleteSheet(old);
+  sh.activate();
+  return { inputRows: records.length, numbers: t.rows.length, people: t.people, shared: t.shared, noCell: t.noCell,
+           invalid: t.review.length, deceased: dec.deceased.length,
+           offices: Object.keys(t.byOffice).map(o => ({ office: o, n: t.byOffice[o] })) };
+}
+
+function buildLabelsFiltered(sel, age, opts) {
+  opts = opts || {};
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const { records, rel, cols } = readRecords_(sel, age, opts);
   // Deceased → never labeled (all rows of that person, even if only one row says so).
   const dec = splitDeceased(records);
   const deceased = dec.deceased, input = dec.alive;
@@ -277,7 +311,7 @@ function readRaw_() {
   const all = sh.getDataRange().getDisplayValues();
   const h = findHeaderRow(all, CONFIG);
   if (h < 0) throw new Error('Header row not found in "' + CONFIG.SOURCE_SHEET + '".');
-  return all.slice(h);
+  return withOfficeColumn(all.slice(h), CONFIG);
 }
 
 function writeLabels_(ss, labels, fx) {
@@ -319,6 +353,61 @@ function writeOfficeTabs_(ss, labels, fx) {
   });
   ss.getSheets().forEach(sh => { const n = sh.getName(); if (n.indexOf(PREFIX) === 0 && !keep[n]) ss.deleteSheet(sh); });
   return groups.map(g => ({ office: g.office, n: g.idx.length }));
+}
+
+/** Dec 17, 2026: append virtual "Office" column (from Agent Name) to Raw grid in memory → Office filter works everywhere. */
+function withOfficeColumn(grid, cfg) {
+  if (!grid.length) return grid;
+  const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const h = grid[0].map(norm);
+  const ai = cfg.HEADERS.AGENT.map(a => h.indexOf(norm(a))).find(i => i >= 0);
+  if (ai == null || h.indexOf(norm(cfg.OFFICE_FILTER)) >= 0) return grid;
+  return grid.map((r, i) => {
+    if (!i) return r.concat(cfg.OFFICE_FILTER);
+    const b = branchFor(r[ai], cfg);
+    return r.concat(b ? b.name : (String(r[ai] || '').trim() ? 'No office' : ''));
+  });
+}
+
+/** "(206) 555-1234" / "1-206-555-1234" → "2065551234"; '' if not a 10-digit US number. */
+function cellDigits(s) {
+  let d = String(s || '').replace(/\D/g, '');
+  if (d.length === 11 && d[0] === '1') d = d.slice(1);
+  return /^[2-9]\d{9}$/.test(d) ? d : '';
+}
+
+/** Records → {rows:[[first names, digits, office, agent]], review, people, shared, noCell, byOffice}. 1 row per number. */
+function textList(records, cfg) {
+  const byNum = {}, order = [], review = [], seenBad = {};
+  let noCell = 0;
+  const people = {};
+  records.forEach(r => {
+    const raw = String(r.cell || '').trim();
+    if (!raw) { noCell++; return; }
+    const d = cellDigits(raw);
+    if (!d) {
+      const k = r.name + '|' + raw;
+      if (!seenBad[k]) { seenBad[k] = 1; review.push([r.name, raw, 'Not a 10-digit US number', String(r.row)]); }
+      return;
+    }
+    const first = r.first || r.given || r.name;
+    if (!byNum[d]) { byNum[d] = { names: [], keys: {}, agents: {} }; order.push(d); }
+    const e = byNum[d], pk = (first + '|' + (r.last || '')).toLowerCase();
+    people[pk + '|' + d] = 1;
+    if (!e.keys[pk]) { e.keys[pk] = 1; if (e.names.indexOf(first) < 0) e.names.push(first); }
+    e.agents[r.agent || ''] = (e.agents[r.agent || ''] || 0) + 1;
+  });
+  const offIdx = {};
+  (cfg.BRANCHES || []).forEach((b, i) => { offIdx[b.name] = i; });
+  const rows = order.map(d => {
+    const e = byNum[d];
+    const agent = Object.keys(e.agents).sort((a, b) => e.agents[b] - e.agents[a])[0];   // most policies on this number
+    const b = branchFor(agent, cfg);
+    return [listJoin(e.names), d, b ? b.name : (agent ? 'No office' : ''), agent];
+  }).sort((x, y) => ((offIdx[x[2]] != null ? offIdx[x[2]] : 99) - (offIdx[y[2]] != null ? offIdx[y[2]] : 99)) || x[0].localeCompare(y[0]));
+  const byOffice = {};
+  rows.forEach(r => { const k = r[2] || '(blank)'; byOffice[k] = (byOffice[k] || 0) + 1; });
+  return { rows, review, people: Object.keys(people).length, shared: rows.filter(r => r[0].indexOf('&') >= 0).length, noCell, byOffice };
 }
 
 /** Labels → [{office, idx:[label index...]}] in CONFIG.BRANCHES order, then 'No office'. Primary agent = first in "A / B". */
@@ -1256,4 +1345,4 @@ function writeSheet_(ss, name, header, rows) {
 }
 
 // Node test hook (ignored by Apps Script)
-if (typeof module !== 'undefined') module.exports = { officeGroups, stateAbbr, averyDocxParts, branchFor, returnBatches, agentKey_, labelLines, layoutCells, STATE_ABBR, AVERY_5160, agentsOf, splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
+if (typeof module !== 'undefined') module.exports = { withOfficeColumn, cellDigits, textList, officeGroups, stateAbbr, averyDocxParts, branchFor, returnBatches, agentKey_, labelLines, layoutCells, STATE_ABBR, AVERY_5160, agentsOf, splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
