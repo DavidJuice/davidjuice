@@ -1180,7 +1180,9 @@ function groupHouseholds(records, cfg, opts) {
     if (nearNote[u.g.idx]) { notes.push(nearNote[u.g.idx]); if (!color) color = cfg.HIGHLIGHT_OTHER; }
     const sibs = unitsOfGroup[u.g.idx].filter(o => o !== u);
     if (sibs.length) notes.push('Same address as Labels row ' + sibs.map(o => o.idx + 2).join(', ') + ' — no relationship on file, separate label');
-    if (u.agents.length > 1) { notes.push('Multiple agents (' + u.agents.join(' / ') + ') — choose one branch'); if (!color) color = cfg.HIGHLIGHT_OTHER; }
+    // Dec 17, 2026: flag only when the agents are in DIFFERENT offices (user: Kim, Sng + Pak, Kwang = same branch).
+    const offs = uniq_(u.agents.map(a => { const br = branchFor(a, cfg); return br ? br.name : a; }));
+    if (offs.length > 1) { notes.push('Multiple offices (' + u.agents.join(' / ') + ') — choose one branch'); if (!color) color = cfg.HIGHLIGHT_OTHER; }
     const best = pickBestAddress_(u.recs);
     return {
       agent: u.agents.join(' / '),
