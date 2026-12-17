@@ -24,6 +24,7 @@ AgencyBloc report → 1 label row per household, names combined, filtered by age
 
 ## Output (Labels tab)
 Agent Name · Full Name · Address · Address 2 · City · State · Zip Code · Note · Print? (checkbox for printing selected rows; no AgencyBloc links on this tab)
+- **Office tabs** (Dec 17, 2026): every Build also writes "Labels – Lynnwood Office", "Labels – Federal Way Office", "Labels – Tacoma Office" (+ "Labels – No office" if any agent isn't in `CONFIG.BRANCHES`). Same rows/colors as Labels, by primary agent. Rebuilt each Build; old "Labels – …" tabs deleted (don't type notes there). Printing still reads the main Labels tab.
 - Sorted by Agent Name (branch hand-out). Household w/ 2+ agents → all listed (most policies first) + light orange + Note "Multiple agents — choose one branch". Blank agent → last.
 - Names: same last → "David & Jane Ju"; different → "David Ju & Jane Kim".
 - >5 people → yellow + Note. Near-match (not combined) → light orange + Note.

@@ -389,7 +389,8 @@ function showResult(r) {
     (r.noIdColumn ? '<p class="err">No "Policy ID" or "Individual ID" column found — Address Fixes rows will have no AgencyBloc links.</p>'
       : r.noPolicyColumn ? '<p class="err">No "Policy ID" column found — Address Fixes links go to the Individual page instead.</p>' : '') +
     '<p class="muted">Columns used: ' + esc(r.columns) + '</p>';
-  msg('Labels written to the "Labels" tab.', 'ok');
+  msg('Labels written to the "Labels" tab' + (r.offices && r.offices.length ? ' + 1 tab per office: ' +
+    r.offices.map(function (o) { return esc(o.office) + ' (' + o.n + ')'; }).join(', ') : '') + '.', 'ok');
   go('step3');
 }
 

@@ -247,6 +247,7 @@ function buildLabelsFiltered(sel, age, opts) {
   const labelsGid = (ss.getSheetByName(CONFIG.OUTPUT_SHEET) || ss.insertSheet(CONFIG.OUTPUT_SHEET)).getSheetId();
   const fx = writeFixes_(ss, result.labels, labelsGid);
   writeLabels_(ss, result.labels, fx);
+  const offices = writeOfficeTabs_(ss, result.labels, fx);
   const fixRows = fx.count;
   writeSheet_(ss, CONFIG.REVIEW_SHEET,
     ['Issue', 'Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Raw Row'],
@@ -260,6 +261,7 @@ function buildLabelsFiltered(sel, age, opts) {
     deceased: deceased.length,
     rel: rel ? { links: rel.links, matched: rel.matched, people: input.length, split: result.relSplit, byRel } : null,
     skipped: result.skipped,
+    offices,
     flagged: result.labels.filter(h => h.note).length,
     review: result.review.length,
     fixes: fixRows,
@@ -296,6 +298,37 @@ function writeLabels_(ss, labels, fx) {
     if (h.color) sh.getRange(i + 2, 1, 1, header.length).setBackground(h.color);
   });
   sh.autoResizeColumns(1, header.length);
+}
+
+/**
+ * Dec 17, 2026: one tab per office ("Labels – Lynnwood Office", …) = copy of the Labels rows for that office
+ * (by primary agent, CONFIG.BRANCHES); agents without an office → "Labels – No office". Rebuilt on every Build;
+ * old "Labels – …" tabs from earlier runs are deleted. Printing still reads the main Labels tab.
+ */
+function writeOfficeTabs_(ss, labels, fx) {
+  const PREFIX = CONFIG.OUTPUT_SHEET + ' – ';
+  const header = ['Agent Name', 'Full Name', 'Address', 'Address 2', 'City', 'State', 'Zip Code', 'Note'];
+  const groups = officeGroups(labels, CONFIG);
+  const keep = {};
+  groups.forEach(g => {
+    const tab = PREFIX + g.office;
+    keep[tab] = 1;
+    const rows = g.idx.map(i => { const h = labels[i]; return [h.agent, h.names, h.addr1, h.addr2, h.city, stateAbbr(h.state), h.zip, noteText_(h, fx, i).text]; });
+    const sh = writeSheet_(ss, tab, header, rows);
+    g.idx.forEach((i, k) => { if (labels[i].color) sh.getRange(k + 2, 1, 1, header.length).setBackground(labels[i].color); });
+  });
+  ss.getSheets().forEach(sh => { const n = sh.getName(); if (n.indexOf(PREFIX) === 0 && !keep[n]) ss.deleteSheet(sh); });
+  return groups.map(g => ({ office: g.office, n: g.idx.length }));
+}
+
+/** Labels → [{office, idx:[label index...]}] in CONFIG.BRANCHES order, then 'No office'. Primary agent = first in "A / B". */
+function officeGroups(labels, cfg) {
+  const by = {}, NONE = 'No office';
+  labels.forEach((h, i) => {
+    const b = branchFor(String(h.agent || '').split(' / ')[0], cfg), k = b ? b.name : NONE;
+    (by[k] = by[k] || []).push(i);
+  });
+  return (cfg.BRANCHES || []).map(b => b.name).concat(NONE).filter(k => by[k]).map(k => ({ office: k, idx: by[k] }));
 }
 
 /** Note text + link ranges: "Street spelling differs → See Address Fixes: Jane Kim, Min Ju" (names → Address Fixes rows). */
@@ -1221,4 +1254,4 @@ function writeSheet_(ss, name, header, rows) {
 }
 
 // Node test hook (ignored by Apps Script)
-if (typeof module !== 'undefined') module.exports = { stateAbbr, averyDocxParts, branchFor, returnBatches, agentKey_, labelLines, layoutCells, STATE_ABBR, AVERY_5160, agentsOf, splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
+if (typeof module !== 'undefined') module.exports = { officeGroups, stateAbbr, averyDocxParts, branchFor, returnBatches, agentKey_, labelLines, layoutCells, STATE_ABBR, AVERY_5160, agentsOf, splitDeceased, identityKeys, buildRelGraph, applyRelationships, findRelHeaderRow, fullNameColumn, addFullName, parseDate, ageOn, ageMatches, addressVariants, noteText_, fixPolicies, findHeaderRow, filterColumns, filterRows, groupHouseholds, parseAddress, normalizeZip, formatZip, formatNames, toPerson, resolveColumns, levenshtein, CONFIG };
