@@ -5,6 +5,7 @@ AgencyBloc report → 1 label row per household, names combined, filtered by age
 ## Menu: 📇 Client Lists (Dec 17, 2026; was "Label Tools")
 - 🏷️ Build Address Labels · 🖨️ Print Labels (Avery 5160) · 💬 Build Text Message List
 - Step 1 always: download the AgencyBloc **Policy** report, upload it. (Individual report: not supported yet — needs its header row.)
+- Filter counts are linked: each number = rows matching the OTHER filters + age; 0 → greyed (tick kept).
 - **Office** filter (all flows): from Agent Name via `CONFIG.BRANCHES` (computed in memory; Raw tab unchanged).
 
 ## Text Message List

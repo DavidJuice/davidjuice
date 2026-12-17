@@ -324,7 +324,7 @@ function showFilters(d) {
       (f.values.length > 8 ? '<input type="search" placeholder="Search…" oninput="search(' + fi + ',this.value)">' : '') +
       '<div class="opts" id="opts' + fi + '">' + f.values.map(function (x, vi) {
         return '<label data-v="' + esc(x.v.toLowerCase()) + '"><input type="checkbox" checked onchange="toggle(' + fi + ',' + vi + ',this.checked)">' +
-          '<span>' + esc(x.v) + '</span><span class="n">' + x.n + '</span></label>';
+          '<span>' + esc(x.v) + '</span><span class="n" id="n' + fi + '_' + vi + '">' + x.n + '</span></label>';
       }).join('') + '</div></div>';
   }).join('');
   recount();
@@ -342,13 +342,26 @@ function search(fi, q) {
   q = q.toLowerCase();
   Array.prototype.forEach.call($('opts' + fi).querySelectorAll('label'), function (l) { l.style.display = l.getAttribute('data-v').indexOf(q) >= 0 ? '' : 'none'; });
 }
+// Dec 17, 2026: linked counts (user: "if i deselect any field, the other fields should adjust").
+// Each option's number = rows matching every OTHER filter + age (standard facet count); 0 → greyed, tick kept.
 function recount() {
   var age = ageSpec(), valid = ageValid(age), today = new Date(), noDob = 0;
-  var n = 0;
+  var n = 0, F = DATA.filters.length;
+  var cnt = DATA.filters.map(function () { return {}; });
   DATA.rowVals.forEach(function (r, k) {
-    if (!r.every(function (v, i) { return SEL[i].has(v); })) return;
     if (age) { if (!DOBS[k]) { noDob++; return; } if (!valid || !ageMatches(DOBS[k], age, today)) return; }
-    n++;
+    var miss = -1, bad = 0;                       // which filters this row fails
+    for (var i = 0; i < F; i++) if (!SEL[i].has(r[i])) { bad++; miss = i; if (bad > 1) break; }
+    if (bad === 0) { n++; for (var j = 0; j < F; j++) cnt[j][r[j]] = (cnt[j][r[j]] || 0) + 1; }
+    else if (bad === 1) cnt[miss][r[miss]] = (cnt[miss][r[miss]] || 0) + 1;   // fails only its own filter → still counts there
+  });
+  DATA.filters.forEach(function (f, fi) {
+    f.values.forEach(function (x, vi) {
+      var c = cnt[fi][x.v] || 0, el = $('n' + fi + '_' + vi);
+      if (!el) return;
+      el.textContent = c;
+      el.parentNode.style.opacity = c ? '' : '.45';
+    });
   });
   var hint = '';
   if (age && !valid) hint = '<span class="err">Enter whole numbers (age 0–120, months 1–120).</span>';
